@@ -449,6 +449,15 @@ let reconnectAttempts = 0;
 let reconnectTimer = null;
 const MAX_RECONNECT_DELAY_MS = 30000;
 
+// Diagnostic only - counts raw 'append' (offline-queue redelivery)
+// messages.upsert events Baileys actually fires between
+// receivedPendingNotifications going false and true on a given reconnect,
+// so the console shows whether WhatsApp redelivered anything at all for an
+// outage, rather than that being indistinguishable from "it redelivered
+// them but something downstream silently ate them." Reset at the start of
+// each reconnect's backlog sync; logged once it completes.
+let pendingAppendCount = 0;
+
 // How much of a message's text the "[debug] incoming message" log (see
 // handleMessage below) previews before truncating with a "(+N more
 // chars)" marker - keeps one unusually long message (a pasted !update
@@ -732,8 +741,10 @@ async function start() {
     // that guess alone could split one reconnect's backlog into two
     // separate summary messages.
     if (receivedPendingNotifications === false) {
+      pendingAppendCount = 0;
       catchUpQueue.setBacklogSynced(false);
     } else if (receivedPendingNotifications === true) {
+      console.log(`[bot] WhatsApp backlog sync complete - ${pendingAppendCount} offline message(s) redelivered this reconnect.`);
       catchUpQueue.setBacklogSynced(true);
     }
 
@@ -802,6 +813,7 @@ async function start() {
     // decides between the two. Both are let through here; handleMessage
     // itself is what treats 'append' far more conservatively (see below).
     if (type !== 'notify' && type !== 'append') return;
+    if (type === 'append') pendingAppendCount += messages.length;
 
     for (const msg of messages) {
       try {
