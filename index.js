@@ -1442,15 +1442,16 @@ async function handleAiMentionCatchUp({ sock, msg, groupId, senderId, senderName
 }
 
 // Requests one page of on-demand chat history older than `anchorKey`/
-// `anchorTimestampMs` (see resyncGroupHistory() below) and waits for the
-// matching 'messaging-history.set' response (see that listener above).
-// Resolves to the recovered WAMessage[] on a real response, or null if the
-// linked phone never answers within RESYNC_FETCH_TIMEOUT_MS - that phone
-// (not just the bot itself) has to be online and reachable for this to
-// work at all, since the history actually lives there, not on WhatsApp's
-// servers.
-async function fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampMs) {
-  const msgId = await sock.fetchMessageHistory(RESYNC_PAGE_SIZE, anchorKey, anchorTimestampMs);
+// `anchorTimestampSeconds` (see resyncGroupHistory() below, including its
+// doc comment on why this is seconds despite Baileys' own parameter name)
+// and waits for the matching 'messaging-history.set' response (see that
+// listener above). Resolves to the recovered WAMessage[] on a real
+// response, or null if the linked phone never answers within
+// RESYNC_FETCH_TIMEOUT_MS - that phone (not just the bot itself) has to be
+// online and reachable for this to work at all, since the history
+// actually lives there, not on WhatsApp's servers.
+async function fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampSeconds) {
+  const msgId = await sock.fetchMessageHistory(RESYNC_PAGE_SIZE, anchorKey, anchorTimestampSeconds);
   console.log(`[bot] Sent an on-demand history request (session ${msgId}) - waiting up to ${RESYNC_FETCH_TIMEOUT_MS}ms for the linked phone to answer.`);
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
@@ -1483,12 +1484,21 @@ async function fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampMs) {
 async function resyncGroupHistory(sock, groupId, anchorMsg, hours) {
   const cutoffMs = Date.now() - hours * 60 * 60 * 1000;
   let anchorKey = anchorMsg.key;
-  let anchorTimestampMs = toNumber(anchorMsg.messageTimestamp) * 1000;
+  // Baileys names this field (and its parameter) oldestMsgTimestampMs, but
+  // real-world reports (WhiskeySockets/Baileys#2452) say the server
+  // actually expects the SAME raw unit every WhatsApp messageTimestamp
+  // already uses everywhere else in this codebase (whole seconds), not
+  // actually milliseconds despite the name - a working repro there passed
+  // the raw value straight through, unmultiplied. Passing true
+  // milliseconds here was a plausible contributor to on-demand requests
+  // going out but never getting a 'messaging-history.set' response back
+  // at all (see fetchOnDemandHistoryPage's timeout logging).
+  let anchorTimestampSeconds = toNumber(anchorMsg.messageTimestamp);
   const collected = [];
   let timedOut = false;
 
   for (let page = 0; page < RESYNC_MAX_PAGES; page++) {
-    const messages = await fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampMs);
+    const messages = await fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampSeconds);
     if (messages === null) {
       timedOut = true;
       break;
@@ -1504,7 +1514,7 @@ async function resyncGroupHistory(sock, groupId, anchorMsg, hours) {
 
     if (toNumber(oldest.messageTimestamp) * 1000 <= cutoffMs) break;
     anchorKey = oldest.key;
-    anchorTimestampMs = toNumber(oldest.messageTimestamp) * 1000;
+    anchorTimestampSeconds = toNumber(oldest.messageTimestamp);
   }
 
   const inWindow = collected
