@@ -256,6 +256,7 @@ const {
   fetchLatestWaWebVersion,
   DisconnectReason,
   toNumber,
+  proto,
 } = require('@whiskeysockets/baileys');
 const P = require('pino');
 const qrcode = require('qrcode-terminal');
@@ -291,6 +292,9 @@ const {
   VACANCY_REMINDER_INTERVAL_MS,
   TIMEZONE,
   LIVE_MESSAGE_MAX_AGE_MS,
+  RESYNC_PAGE_SIZE,
+  RESYNC_MAX_PAGES,
+  RESYNC_FETCH_TIMEOUT_MS,
 } = config;
 
 // Real bug report: a corrupted WhatsApp session (the Signal protocol's
@@ -448,6 +452,16 @@ let currentSock = null;
 let reconnectAttempts = 0;
 let reconnectTimer = null;
 const MAX_RECONNECT_DELAY_MS = 30000;
+
+// Resolves/rejects an in-flight on-demand history request (see !resync in
+// commands/resync.js and resyncGroupHistory() below) keyed by the id of
+// the request message fetchMessageHistory() itself sent - WhatsApp's own
+// phone-side response echoes that same id back as peerDataRequestSessionId
+// on the resulting 'messaging-history.set' event, which is the only way to
+// match that event back to the specific fetchMessageHistory() call that
+// triggered it (Baileys fires 'messaging-history.set' for every kind of
+// history sync, not just ones we asked for ourselves).
+const pendingHistoryRequests = new Map(); // msgId -> (messages: WAMessage[]) => void
 
 // Diagnostic only - counts raw 'append' (offline-queue redelivery)
 // messages.upsert events Baileys actually fires between
@@ -727,6 +741,23 @@ async function start() {
   currentSock = sock;
 
   sock.ev.on('creds.update', saveCreds);
+
+  // The response half of fetchMessageHistory() (see resyncGroupHistory()
+  // below, used by !resync in commands/resync.js) - Baileys fires this for
+  // EVERY kind of history sync (initial pairing bootstrap, the periodic
+  // "recent"/"full" syncs, on-demand ones like ours), so this only reacts
+  // to the ON_DEMAND syncType, and only when its peerDataRequestSessionId
+  // matches something we're actually still waiting on (see
+  // pendingHistoryRequests' own doc comment above) - any other history
+  // sync notification is silently ignored here, exactly as before this
+  // feature existed.
+  sock.ev.on('messaging-history.set', ({ syncType, messages, peerDataRequestSessionId }) => {
+    if (syncType !== proto.HistorySync.HistorySyncType.ON_DEMAND) return;
+    const resolve = pendingHistoryRequests.get(peerDataRequestSessionId);
+    if (!resolve) return;
+    pendingHistoryRequests.delete(peerDataRequestSessionId);
+    resolve(messages || []);
+  });
 
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect, qr, receivedPendingNotifications } = update;
@@ -1398,6 +1429,85 @@ async function handleAiMentionCatchUp({ sock, msg, groupId, senderId, senderName
   }
 }
 
+// Requests one page of on-demand chat history older than `anchorKey`/
+// `anchorTimestampMs` (see resyncGroupHistory() below) and waits for the
+// matching 'messaging-history.set' response (see that listener above).
+// Resolves to the recovered WAMessage[] on a real response, or null if the
+// linked phone never answers within RESYNC_FETCH_TIMEOUT_MS - that phone
+// (not just the bot itself) has to be online and reachable for this to
+// work at all, since the history actually lives there, not on WhatsApp's
+// servers.
+async function fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampMs) {
+  const msgId = await sock.fetchMessageHistory(RESYNC_PAGE_SIZE, anchorKey, anchorTimestampMs);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingHistoryRequests.delete(msgId);
+      resolve(null);
+    }, RESYNC_FETCH_TIMEOUT_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    pendingHistoryRequests.set(msgId, (messages) => {
+      clearTimeout(timer);
+      resolve(messages);
+    });
+  });
+}
+
+// The actual engine behind !resync (see commands/resync.js) - called via
+// the `resyncHistory` closure added to ctx in handleMessage's typed-command
+// dispatch below. Pages backward from `anchorMsg` (the !resync command
+// message itself - so the request message is never re-fetched) through
+// on-demand history until either the oldest message seen is at or before
+// `cutoffMs`, a page comes back empty (no more history), a page times out
+// (the linked phone stopped answering), or RESYNC_MAX_PAGES is hit.
+// Recovered messages are replayed in chronological order through
+// handleMessage(sock, msg, 'append') - the EXACT same conservative,
+// !in/!out/!paid-only path a real reconnect's catch-up redelivery already
+// uses (see that function's own catch-up gate), so a recovered message
+// gets every safety check (admin-command exclusion, confidence gating,
+// catchUpQueue batching for the combined summary, spam filtering, etc.)
+// that path already has, for free.
+async function resyncGroupHistory(sock, groupId, anchorMsg, hours) {
+  const cutoffMs = Date.now() - hours * 60 * 60 * 1000;
+  let anchorKey = anchorMsg.key;
+  let anchorTimestampMs = toNumber(anchorMsg.messageTimestamp) * 1000;
+  const collected = [];
+  let timedOut = false;
+
+  for (let page = 0; page < RESYNC_MAX_PAGES; page++) {
+    const messages = await fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampMs);
+    if (messages === null) {
+      timedOut = true;
+      break;
+    }
+    const groupMessages = messages.filter((m) => m.key?.remoteJid === groupId && m.messageTimestamp);
+    if (!groupMessages.length) break;
+
+    let oldest = groupMessages[0];
+    for (const m of groupMessages) {
+      collected.push(m);
+      if (toNumber(m.messageTimestamp) < toNumber(oldest.messageTimestamp)) oldest = m;
+    }
+
+    if (toNumber(oldest.messageTimestamp) * 1000 <= cutoffMs) break;
+    anchorKey = oldest.key;
+    anchorTimestampMs = toNumber(oldest.messageTimestamp) * 1000;
+  }
+
+  const inWindow = collected
+    .filter((m) => toNumber(m.messageTimestamp) * 1000 >= cutoffMs)
+    .sort((a, b) => toNumber(a.messageTimestamp) - toNumber(b.messageTimestamp));
+
+  for (const historicalMsg of inWindow) {
+    try {
+      await handleMessage(sock, historicalMsg, 'append');
+    } catch (err) {
+      console.error(`[bot] Error replaying a !resync-recovered message in ${groupId}:`, err);
+    }
+  }
+
+  return { recoveredCount: inWindow.length, timedOut };
+}
+
 // `responseCollector` (optional) is only ever passed by the multiline-
 // commands dispatch below, recursing into this same function once per
 // line - when present, reply()/postList()/react()/setPresence() (defined
@@ -1906,7 +2016,14 @@ async function handleMessage(sock, msg, upsertType, responseCollector) {
 
   let result;
   try {
-    result = await handler({ sock, msg, groupId, senderId, senderName, argText, upsertType, reply, postList });
+    result = await handler({
+      sock, msg, groupId, senderId, senderName, argText, upsertType, reply, postList,
+      // Only actually used by commands/resync.js's !resync - a thin,
+      // pre-bound wrapper around resyncGroupHistory() above rather than
+      // that command reaching into index.js's internals (sock.ev,
+      // fetchMessageHistory, handleMessage) directly.
+      resyncHistory: (hours) => resyncGroupHistory(sock, groupId, msg, hours),
+    });
   } catch (err) {
     console.error(`[bot] Error running ${rawCmd} in ${groupId} (from ${senderId}):`, err);
     // Catch-up ('append') messages stay quiet on failure too, same as they

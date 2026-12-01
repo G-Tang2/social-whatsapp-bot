@@ -140,6 +140,7 @@ const ADMIN_HELP_TEXT = [
   '*Other*',
   `• *${COMMAND_PREFIX}update <paste the list, edited>* - bulk-edit Attendance/Waitlist/Payment by pasting the list back with changes`,
   `• *${COMMAND_PREFIX}undo* - reverse the last change made in this group, whatever it was (admins only)`,
+  `• *${COMMAND_PREFIX}resync <hours>* - pull chat history from the linked phone for the given window and reprocess any ${COMMAND_PREFIX}in/${COMMAND_PREFIX}out/${COMMAND_PREFIX}paid requests found in it - recovers a message WhatsApp's own offline queue never redelivered (admins only; see ${COMMAND_PREFIX}admintips)`,
   `• *${COMMAND_PREFIX}admintips* - tips and caveats for the admin commands above (${COMMAND_PREFIX}update's header block, ${COMMAND_PREFIX}settournament, and more)`,
 ].join('\n');
 
@@ -195,6 +196,8 @@ const ADMIN_TIPS_TEXT = [
   `_• ${COMMAND_PREFIX}update reads back a copy-pasted, edited list: type ${COMMAND_PREFIX}update on its own line, then paste the list with your edits underneath. Keep the date/location/courts/time block above *Attendance* to edit those too - any field left out of it gets cleared; leave the whole block out to leave them untouched. The payment header itself is never read this way - use ${COMMAND_PREFIX}paymentlabel. Moving a name between "🏆 Tournament"/"Social only" or Attendance/Waitlist updates their status accordingly_`,
   '',
   `_• ${COMMAND_PREFIX}undo reverses whatever the last change was - a join/leave, a ${COMMAND_PREFIX}clear, a whole ${COMMAND_PREFIX}newlist, anything. Only one step back is remembered, and running it twice flips back and forth (doubling as a redo)_`,
+  '',
+  `_• ${COMMAND_PREFIX}resync <hours> is for when I was briefly offline and might have missed something - WhatsApp usually redelivers messages sent while I was disconnected on its own, but occasionally doesn't redeliver one at all, with no trace of it anywhere. ${COMMAND_PREFIX}resync asks the phone I'm linked to directly for its chat history over that window and reprocesses any ${COMMAND_PREFIX}in/${COMMAND_PREFIX}out/${COMMAND_PREFIX}paid requests (typed or natural-language) it finds - same safe subset automatic catch-up already honors, never admin commands. Needs that phone to be online and reachable; can take a little while on a longer window_`,
 ].join('\n');
 
 async function handleHelp(ctx) {

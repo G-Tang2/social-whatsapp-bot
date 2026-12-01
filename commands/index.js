@@ -16,6 +16,7 @@ const { handleAi } = require('./ai');
 const { handleAutonewlist } = require('./autonewlist');
 const { handleInactivityToggle } = require('./inactivity');
 const { handleHelp, handleTips, handleAdminHelp, handleAdminTips } = require('./help');
+const { handleResync } = require('./resync');
 
 // Wraps every command handler so that ANY command which actually mutates
 // a group's persisted state automatically becomes undoable via !undo -
@@ -80,6 +81,7 @@ const rawCommands = {
   [`${COMMAND_PREFIX}leaderboard`]: adminCommands.handleLeaderboard,
   [`${COMMAND_PREFIX}undo`]: adminCommands.handleUndo,
   [`${COMMAND_PREFIX}update`]: adminCommands.handleUpdate,
+  [`${COMMAND_PREFIX}resync`]: handleResync,
 
   [`${COMMAND_PREFIX}spamfilter`]: handleSpamfilter,
   [`${COMMAND_PREFIX}autokick`]: handleAutokick,

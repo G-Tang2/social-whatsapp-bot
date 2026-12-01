@@ -54,6 +54,15 @@ const BOT_LID = '999888777@lid';
 let capturedHandlers = {};
 let fakeSockInstance;
 let socketCreateCount = 0;
+// Queue of WAMessage[] pages for the fake fetchMessageHistory() above to
+// hand back, one array per call, oldest-first - see queueHistoryPage()
+// below. historyRequestCount is reset per-test by the resync tests
+// themselves where it matters (how many pages !resync actually requested).
+let historyResponseQueue = [];
+let historyRequestCount = 0;
+function queueHistoryPage(messages) {
+  historyResponseQueue.push(messages);
+}
 
 function buildFakeSock() {
   const sentMessages = [];
@@ -123,6 +132,27 @@ function buildFakeSock() {
     sendPresenceUpdate: async (type, jid) => {
       presenceUpdates.push({ type, jid });
     },
+    // Fakes the request half of !resync's on-demand history pull (see
+    // index.js's fetchOnDemandHistoryPage()/resyncGroupHistory()) - real
+    // Baileys sends a peer message and returns its id, with the actual
+    // history arriving later via a separate 'messaging-history.set' event.
+    // Mirrors that same two-step shape here: returns an id synchronously,
+    // then fires the captured 'messaging-history.set' handler on a fresh
+    // tick (so the caller's Promise listener is registered first, exactly
+    // like the real asynchronous round trip to the phone) with whatever
+    // test/e2e.test.js's queueHistoryPage() queued up for this call - an
+    // empty array if nothing was queued, same as Baileys answering "no
+    // more history" rather than this test's queue running dry.
+    fetchMessageHistory: async () => {
+      historyRequestCount += 1;
+      const msgId = `fake-history-req-${historyRequestCount}`;
+      const messages = historyResponseQueue.shift() || [];
+      setImmediate(() => {
+        const handler = capturedHandlers['messaging-history.set'];
+        if (handler) handler({ syncType: 6, messages, peerDataRequestSessionId: msgId });
+      });
+      return msgId;
+    },
     // Test-only convenience - adds (or updates) a participant with their
     // own "notify" name, for the tagging e2e tests below.
     _setParticipantName(id, name) {
@@ -146,6 +176,10 @@ const fakeBaileysModule = {
   // or passes a plain number through - see index.js's effectiveUpsertType(),
   // the only thing that actually calls this.
   toNumber: (t) => (typeof t === 'object' && t ? (typeof t.toNumber === 'function' ? t.toNumber() : t.low) : t || 0),
+  // Only the one enum value index.js's 'messaging-history.set' listener
+  // actually compares against (see resync e2e tests below) - real
+  // Baileys' proto.HistorySync.HistorySyncType.ON_DEMAND is 6.
+  proto: { HistorySync: { HistorySyncType: { ON_DEMAND: 6 } } },
 };
 
 const baileysPath = require.resolve('@whiskeysockets/baileys');
@@ -2318,6 +2352,76 @@ test('e2e: a catch-up backlog delivered across two bursts still produces exactly
     // its normal default behavior: flush on the quiet-period timer alone.
     connectionHandler({ receivedPendingNotifications: true });
   }
+});
+
+// !resync (commands/resync.js) - the manual, admin-triggered recovery path
+// for a message WhatsApp's own offline queue never redelivers at all (the
+// real incident this was built for: a natural-language "@Snoopy remove me"
+// sent during a multi-hour outage left zero trace anywhere once the bot
+// reconnected). Unlike the append-type tests above, which drive messages
+// straight through the normal messages.upsert path, these drive the whole
+// fetchMessageHistory()/'messaging-history.set' round trip via the fake
+// sock's fetchMessageHistory() and queueHistoryPage() (see buildFakeSock()
+// near the top of this file).
+test('e2e: !resync refuses a non-admin', async () => {
+  fakeSockInstance.sentMessages.length = 0;
+  await deliver('!resync 5', { from: 'jordan@s.whatsapp.net' });
+  assert.equal(fakeSockInstance.sentMessages.length, 1);
+  assert.match(fakeSockInstance.sentMessages[0].content.text, /Only a group admin/);
+});
+
+test('e2e: !resync with no/invalid hours shows a usage message, without touching fetchMessageHistory at all', async () => {
+  fakeSockInstance.sentMessages.length = 0;
+  historyRequestCount = 0;
+  await deliver('!resync', { from: 'admin@s.whatsapp.net' });
+  assert.equal(historyRequestCount, 0, 'a bad/missing hours argument must never reach fetchMessageHistory');
+  assert.equal(fakeSockInstance.sentMessages.length, 1);
+  assert.match(fakeSockInstance.sentMessages[0].content.text, /Usage: !resync <hours>/);
+});
+
+test('e2e: !resync recovers a natural-language message WhatsApp never redelivered live, and reprocesses it as a real !out action', async () => {
+  ai.setEnabled(GROUP_ID, true);
+  await deliver('!in Casper', { from: 'casper@s.whatsapp.net' }); // something for the recovered "remove me" to actually remove
+  fakeSockInstance.sentMessages.length = 0;
+  historyResponseQueue = [];
+  historyRequestCount = 0;
+
+  const historicalMsg = makeMsg({
+    from: 'casper@s.whatsapp.net',
+    text: '@Snoopy remove me',
+    mentions: [BOT_JID],
+    messageTimestamp: Math.floor(Date.now() / 1000) - 30 * 60, // 30 minutes ago - inside a 1-hour resync window
+  });
+  queueHistoryPage([historicalMsg]);
+  setNextGeminiResponse({ command: 'out', argText: '', confidence: 'high' });
+
+  await deliver('!resync 1', { from: 'admin@s.whatsapp.net' });
+
+  assert.equal(historyRequestCount, 2, 'expected one page with the message, then one empty page confirming no more history');
+  const ack = fakeSockInstance.sentMessages.find((m) => /Pulling chat history/.test(m.content.text || ''));
+  assert.ok(ack, 'expected an immediate "pulling history" acknowledgement');
+  const result = fakeSockInstance.sentMessages.find((m) => /Found 1 message\(s\)/.test(m.content.text || ''));
+  assert.ok(result, `expected a "Found 1 message(s)..." summary, got: ${JSON.stringify(fakeSockInstance.sentMessages.map((m) => m.content.text))}`);
+
+  await new Promise((resolve) => setTimeout(resolve, 400)); // let the recovered !out's own catch-up summary flush
+  const caughtUp = fakeSockInstance.sentMessages.find((m) => /Caught up on 1 message sent while I was offline/.test(m.content.text || ''));
+  assert.ok(caughtUp, 'expected the recovered "remove me" to have actually dispatched as a real !out, surfaced via the normal catch-up summary');
+  assert.match(caughtUp.content.text, /\*!out\* \(casper\): removed Casper/);
+});
+
+test('e2e: !resync with nothing in history (or an unreachable phone) reports back cleanly instead of a silent no-op', async () => {
+  fakeSockInstance.sentMessages.length = 0;
+  historyResponseQueue = [];
+  historyRequestCount = 0;
+  // No queueHistoryPage() call - the fake fetchMessageHistory() answers
+  // every page with an empty array, same as Baileys reporting "no history
+  // here" immediately.
+
+  await deliver('!resync 1', { from: 'admin@s.whatsapp.net' });
+
+  assert.equal(historyRequestCount, 1, 'an immediately-empty first page should stop pagination right away');
+  const result = fakeSockInstance.sentMessages.find((m) => /No messages found/.test(m.content.text || ''));
+  assert.ok(result, `expected a "No messages found" reply, got: ${JSON.stringify(fakeSockInstance.sentMessages.map((m) => m.content.text))}`);
 });
 
 test('e2e: spam is deleted before ever being treated as a command', async () => {

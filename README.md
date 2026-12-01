@@ -1430,6 +1430,24 @@ troubleshooting/running sections) - in that case the message is simply
 never delivered to the bot at all, the same as if it had never joined the
 group.
 
+**`!resync <hours>` (admins only) - for when WhatsApp doesn't redeliver
+something at all.** The automatic catch-up above only ever acts on
+whatever Baileys' `messages.upsert` event actually fires for - and, in
+practice, WhatsApp occasionally never redelivers a message after a longer
+outage, with zero trace of it anywhere (not even a "dropped" diagnostic
+log line, since the bot never saw it in the first place). `!resync 5`
+recovers from this differently: instead of waiting on WhatsApp's own
+offline queue, it asks the phone the bot is linked to directly for its
+chat history over the last 5 hours, then reprocesses any `!in`/`!out`/
+`!paid` requests (typed or natural-language) it finds in that history -
+the exact same safe subset, and the exact same one-combined-summary
+batching, as the automatic catch-up above. Admin commands are never
+replayed this way either, same reasoning as above. This needs the linked
+phone itself (not just the bot's connection) to be online and reachable,
+and can take a little while on a longer window - the bot acknowledges the
+request immediately, then posts a short "found N message(s)" summary once
+it's done.
+
 **Surviving a bot restart mid-catch-up.** The pending summary described
 above is held in memory while the bot waits out the quiet period/backlog
 signal, but it's also mirrored to disk (`data/catchup_queue.json`) the
