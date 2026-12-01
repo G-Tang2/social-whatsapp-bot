@@ -736,6 +736,18 @@ async function start() {
     logger: P({ level: 'silent' }),
     // We handle QR display ourselves below via the connection.update event.
     printQRInTerminal: false,
+    // Baileys' own default (not DEFAULT_CONNECTION_CONFIG's permissive
+    // () => true, but a stricter override in Socket/index.js tied to the
+    // syncFullHistory flag, which this bot deliberately leaves off)
+    // silently discards EVERY history-sync notification unless
+    // syncFullHistory is set - including the response to this bot's OWN
+    // on-demand fetchMessageHistory() request from !resync (see
+    // resyncGroupHistory() below), which otherwise times out with zero
+    // trace even though the linked phone genuinely answered. Only
+    // ON_DEMAND is let through here - RECENT/FULL/INITIAL_BOOTSTRAP/
+    // PUSH_NAME stay suppressed, same as before, so a fresh pairing still
+    // doesn't auto-download the whole chat history.
+    shouldSyncHistoryMessage: (msg) => msg.syncType === proto.Message.HistorySyncNotification.HistorySyncType.ON_DEMAND,
   });
 
   currentSock = sock;

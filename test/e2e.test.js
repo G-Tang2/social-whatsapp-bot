@@ -179,7 +179,10 @@ const fakeBaileysModule = {
   // Only the one enum value index.js's 'messaging-history.set' listener
   // actually compares against (see resync e2e tests below) - real
   // Baileys' proto.HistorySync.HistorySyncType.ON_DEMAND is 6.
-  proto: { HistorySync: { HistorySyncType: { ON_DEMAND: 6 } } },
+  proto: {
+    HistorySync: { HistorySyncType: { ON_DEMAND: 6 } },
+    Message: { HistorySyncNotification: { HistorySyncType: { ON_DEMAND: 6 } } },
+  },
 };
 
 const baileysPath = require.resolve('@whiskeysockets/baileys');
