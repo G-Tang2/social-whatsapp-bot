@@ -464,6 +464,27 @@ const MAX_RECONNECT_DELAY_MS = 30000;
 // history sync, not just ones we asked for ourselves).
 const pendingHistoryRequests = new Map(); // msgId -> (messages: WAMessage[]) => void
 
+// The other half of what finally made !resync's on-demand requests
+// actually get a response: a real console trace showed the linked phone
+// replying with a Signal-session "retry" (an ordinary, expected hiccup -
+// the same kind of thing attemptSessionAutoRecovery below already handles
+// for INCOMING messages) for the exact message id fetchMessageHistory()
+// had just sent, followed by Baileys logging "recv retry request, but
+// message not available" and giving up - because Baileys' own retry
+// mechanism depends entirely on the `getMessage` callback in
+// makeWASocket()'s config (DEFAULT_CONNECTION_CONFIG's own default is
+// `async () => undefined`, i.e. "never anything to resend") to look back
+// up what it just sent, and this bot never provided one. The phone's
+// retry request then had nothing decryptable to actually act on, so it
+// never got anywhere close to answering - indistinguishable, from
+// everywhere else in this codebase, from the phone being genuinely
+// unreachable. Deliberately narrow: caches ONLY the on-demand history
+// request messages this bot itself sends (see fetchOnDemandHistoryPage()
+// below, which populates and clears this), not a general-purpose "resend
+// any message" cache - !resync is the only thing this bot ever sends that
+// plausibly needs a retry to actually succeed.
+const pendingHistoryRequestMessages = new Map(); // msgId -> proto.IMessage
+
 // Diagnostic only - counts raw 'append' (offline-queue redelivery)
 // messages.upsert events Baileys actually fires between
 // receivedPendingNotifications going false and true on a given reconnect,
@@ -749,6 +770,11 @@ async function start() {
     // PUSH_NAME stay suppressed, same as before, so a fresh pairing still
     // doesn't auto-download the whole chat history.
     shouldSyncHistoryMessage: (msg) => msg.syncType === proto.Message.HistorySyncNotification.HistorySyncType.ON_DEMAND,
+    // Lets a Signal-session retry for one of !resync's own on-demand
+    // history requests actually succeed - see pendingHistoryRequestMessages'
+    // own doc comment above for why this bot needs this at all (Baileys'
+    // default is `async () => undefined`, i.e. never anything to resend).
+    getMessage: async (key) => pendingHistoryRequestMessages.get(key.id),
   });
 
   currentSock = sock;
@@ -1465,16 +1491,40 @@ async function handleAiMentionCatchUp({ sock, msg, groupId, senderId, senderName
 // actually lives there, not on WhatsApp's servers.
 async function fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampSeconds) {
   const msgId = await sock.fetchMessageHistory(RESYNC_PAGE_SIZE, anchorKey, anchorTimestampSeconds);
+  // Reconstructs the exact proto.IMessage shape Baileys' own (internal,
+  // not directly callable) sendPeerDataOperationMessage() just built and
+  // sent for this request, so makeWASocket()'s `getMessage` config above
+  // has something real to hand back if the linked phone's first attempt
+  // to decrypt it fails and it asks for a retry (an ordinary Signal-
+  // session hiccup, confirmed via a real console trace to be exactly what
+  // was silently swallowing every !resync attempt before this existed).
+  pendingHistoryRequestMessages.set(msgId, {
+    protocolMessage: {
+      peerDataOperationRequestMessage: {
+        historySyncOnDemandRequest: {
+          chatJid: anchorKey.remoteJid,
+          oldestMsgFromMe: anchorKey.fromMe,
+          oldestMsgId: anchorKey.id,
+          oldestMsgTimestampMs: anchorTimestampSeconds,
+          onDemandMsgCount: RESYNC_PAGE_SIZE,
+        },
+        peerDataOperationRequestType: proto.Message.PeerDataOperationRequestType.HISTORY_SYNC_ON_DEMAND,
+      },
+      type: proto.Message.ProtocolMessage.Type.PEER_DATA_OPERATION_REQUEST_MESSAGE,
+    },
+  });
   console.log(`[bot] Sent an on-demand history request (session ${msgId}) - waiting up to ${RESYNC_FETCH_TIMEOUT_MS}ms for the linked phone to answer.`);
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       pendingHistoryRequests.delete(msgId);
+      pendingHistoryRequestMessages.delete(msgId);
       console.log(`[bot] Timed out waiting on on-demand history request (session ${msgId}) - see the 'messaging-history.set' log above/below for whether a response ever arrived under a different id.`);
       resolve(null);
     }, RESYNC_FETCH_TIMEOUT_MS);
     if (typeof timer.unref === 'function') timer.unref();
     pendingHistoryRequests.set(msgId, (messages) => {
       clearTimeout(timer);
+      pendingHistoryRequestMessages.delete(msgId);
       resolve(messages);
     });
   });

@@ -181,7 +181,14 @@ const fakeBaileysModule = {
   // Baileys' proto.HistorySync.HistorySyncType.ON_DEMAND is 6.
   proto: {
     HistorySync: { HistorySyncType: { ON_DEMAND: 6 } },
-    Message: { HistorySyncNotification: { HistorySyncType: { ON_DEMAND: 6 } } },
+    Message: {
+      HistorySyncNotification: { HistorySyncType: { ON_DEMAND: 6 } },
+      // Only the two enum values index.js's getMessage-cache reconstruction
+      // (see resyncGroupHistory()/fetchOnDemandHistoryPage() in index.js)
+      // actually references - real Baileys' values are 3 and 16.
+      PeerDataOperationRequestType: { HISTORY_SYNC_ON_DEMAND: 3 },
+      ProtocolMessage: { Type: { PEER_DATA_OPERATION_REQUEST_MESSAGE: 16 } },
+    },
   },
 };
 
