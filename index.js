@@ -754,6 +754,18 @@ async function start() {
   sock.ev.on('messaging-history.set', ({ syncType, messages, peerDataRequestSessionId }) => {
     if (syncType !== proto.HistorySync.HistorySyncType.ON_DEMAND) return;
     const resolve = pendingHistoryRequests.get(peerDataRequestSessionId);
+    // Diagnostic only - !resync timing out ("couldn't reach the linked
+    // phone") is ambiguous between two very different causes: the phone
+    // genuinely never answered, or it DID answer but this peerDataRequest-
+    // SessionId didn't match anything in pendingHistoryRequests (which
+    // would mean the id correlation this feature relies on - unverified
+    // against a real WhatsApp server, since Baileys' own request protobuf
+    // has no explicit "session id" field we set ourselves - is wrong, and
+    // EVERY !resync would time out regardless of the phone). This line
+    // tells the two apart: it fires on every on-demand response Baileys
+    // delivers, matched or not, whereas the resync timeout path never
+    // knows a response arrived at all.
+    console.log(`[bot] Received an on-demand history response (${(messages || []).length} message(s), session ${peerDataRequestSessionId}) - ${resolve ? 'matched a pending !resync request' : 'did NOT match any pending request (see fetchOnDemandHistoryPage\'s own request-id logging)'}.`);
     if (!resolve) return;
     pendingHistoryRequests.delete(peerDataRequestSessionId);
     resolve(messages || []);
@@ -1439,9 +1451,11 @@ async function handleAiMentionCatchUp({ sock, msg, groupId, senderId, senderName
 // servers.
 async function fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampMs) {
   const msgId = await sock.fetchMessageHistory(RESYNC_PAGE_SIZE, anchorKey, anchorTimestampMs);
+  console.log(`[bot] Sent an on-demand history request (session ${msgId}) - waiting up to ${RESYNC_FETCH_TIMEOUT_MS}ms for the linked phone to answer.`);
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       pendingHistoryRequests.delete(msgId);
+      console.log(`[bot] Timed out waiting on on-demand history request (session ${msgId}) - see the 'messaging-history.set' log above/below for whether a response ever arrived under a different id.`);
       resolve(null);
     }, RESYNC_FETCH_TIMEOUT_MS);
     if (typeof timer.unref === 'function') timer.unref();
