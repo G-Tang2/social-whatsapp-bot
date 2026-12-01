@@ -48,7 +48,7 @@ const BOT_LID = '999888777@lid';
 
 // --- Inject a fake @whiskeysockets/baileys before index.js requires it ---
 // index.js calls makeWASocket()/useMultiFileAuthState()/
-// fetchLatestBaileysVersion() at module load time (via start(), invoked at
+// fetchLatestWaWebVersion() at module load time (via start(), invoked at
 // the bottom of the file), so the fake needs to be in place before
 // require('../index') runs.
 let capturedHandlers = {};
@@ -140,7 +140,7 @@ const fakeBaileysModule = {
     return fakeSockInstance;
   },
   useMultiFileAuthState: async () => ({ state: {}, saveCreds: async () => {} }),
-  fetchLatestBaileysVersion: async () => ({ version: [2, 0, 0] }),
+  fetchLatestWaWebVersion: async () => ({ version: [2, 0, 0] }),
   DisconnectReason: { loggedOut: 401 },
   // Real Baileys' own generics.js: unwraps a protobuf Long (via .toNumber())
   // or passes a plain number through - see index.js's effectiveUpsertType(),

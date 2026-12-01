@@ -253,7 +253,7 @@
 const {
   default: makeWASocket,
   useMultiFileAuthState,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   DisconnectReason,
   toNumber,
 } = require('@whiskeysockets/baileys');
@@ -700,7 +700,12 @@ async function handleGroupParticipantsUpdate(sock, update) {
 
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const { version } = await fetchLatestBaileysVersion();
+  // fetchLatestBaileysVersion() returns a version baked into Baileys' own
+  // source rather than asking WhatsApp, so it can go stale and get the
+  // connection rejected with statusCode 405 ("Connection Failure") -
+  // fetchLatestWaWebVersion() reads the real current version straight from
+  // web.whatsapp.com instead. See WhiskeySockets/Baileys#2943.
+  const { version } = await fetchLatestWaWebVersion();
 
   const sock = makeWASocket({
     version,
