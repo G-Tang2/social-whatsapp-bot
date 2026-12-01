@@ -287,6 +287,7 @@ const {
   ALLOWED_GROUPS,
   COMMAND_PREFIX,
   DEBUG,
+  BAILEYS_LOG_LEVEL,
   LAST_SEEN_STATUS_ENABLED,
   LAST_SEEN_STATUS_INTERVAL_MS,
   VACANCY_REMINDER_INTERVAL_MS,
@@ -733,7 +734,7 @@ async function start() {
   const sock = makeWASocket({
     version,
     auth: state,
-    logger: P({ level: 'silent' }),
+    logger: P({ level: BAILEYS_LOG_LEVEL }),
     // We handle QR display ourselves below via the connection.update event.
     printQRInTerminal: false,
     // Baileys' own default (not DEFAULT_CONNECTION_CONFIG's permissive
