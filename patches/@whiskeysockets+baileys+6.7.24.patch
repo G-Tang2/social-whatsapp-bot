@@ -1,0 +1,14 @@
+diff --git a/node_modules/@whiskeysockets/baileys/lib/Socket/messages-send.js b/node_modules/@whiskeysockets/baileys/lib/Socket/messages-send.js
+index 38bb9e0..bbe5d69 100644
+--- a/node_modules/@whiskeysockets/baileys/lib/Socket/messages-send.js
++++ b/node_modules/@whiskeysockets/baileys/lib/Socket/messages-send.js
+@@ -211,7 +211,8 @@ export const makeMessagesSocket = (config) => {
+         const msgId = await relayMessage(meJid, protocolMessage, {
+             additionalAttributes: {
+                 category: 'peer',
+-                push_priority: 'high_force'
++                push_priority: 'high_force',
++                privacy_sensitive: '1'
+             }
+         });
+         return msgId;
