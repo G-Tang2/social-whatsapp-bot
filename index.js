@@ -1480,16 +1480,12 @@ async function handleAiMentionCatchUp({ sock, msg, groupId, senderId, senderName
   }
 }
 
-// Requests one page of on-demand chat history older than `anchorKey`/
-// `anchorTimestampSeconds` (see resyncGroupHistory() below, including its
-// doc comment on why this is seconds despite Baileys' own parameter name)
-// and waits for the matching 'messaging-history.set' response (see that
-// listener above). Resolves to the recovered WAMessage[] on a real
-// response, or null if the linked phone never answers within
-// RESYNC_FETCH_TIMEOUT_MS - that phone (not just the bot itself) has to be
-// online and reachable for this to work at all, since the history
-// actually lives there, not on WhatsApp's servers.
-async function fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampSeconds) {
+// Single attempt at one page of on-demand chat history - see
+// fetchOnDemandHistoryPage() just below, which is what resyncGroupHistory()
+// actually calls and adds a retry around. Resolves to the recovered
+// WAMessage[] on a real response, or null if the linked phone never
+// answers within RESYNC_FETCH_TIMEOUT_MS.
+async function fetchOnDemandHistoryPageOnce(sock, anchorKey, anchorTimestampSeconds) {
   const msgId = await sock.fetchMessageHistory(RESYNC_PAGE_SIZE, anchorKey, anchorTimestampSeconds);
   // Reconstructs the exact proto.IMessage shape Baileys' own (internal,
   // not directly callable) sendPeerDataOperationMessage() just built and
@@ -1528,6 +1524,33 @@ async function fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampSeconds)
       resolve(messages);
     });
   });
+}
+
+// Requests one page of on-demand chat history older than `anchorKey`/
+// `anchorTimestampSeconds` (see resyncGroupHistory() below, including its
+// doc comment on why this is seconds despite Baileys' own parameter name),
+// retrying ONCE on a timeout before giving up. A real console trace showed
+// the FIRST on-demand request to a given WhatsApp identity can need a
+// Signal-session retry round trip the linked phone initiates on its own
+// (an ordinary hiccup, not specific to this feature) - and that same trace
+// showed Baileys successfully tears down the stale session and establishes
+// a fresh one as part of handling that retry ("forced new session for
+// retry recp"), even though a separate, narrow Baileys bug (its retry-
+// resend path can't resolve a remoteJid for this message category, and
+// crashes with a TypeError instead of actually resending) means the
+// original request itself never gets a second chance to go through.
+// Rather than patch that crash inside Baileys, this just sends a brand-new
+// request of our own once the stale session is already gone - which goes
+// out on the fresh session Baileys just built, with nothing left to retry.
+// Resolves to the recovered WAMessage[] on a real response, or null if the
+// linked phone still never answers after both attempts - that phone (not
+// just the bot itself) has to be online and reachable for this to work at
+// all, since the history actually lives there, not on WhatsApp's servers.
+async function fetchOnDemandHistoryPage(sock, anchorKey, anchorTimestampSeconds) {
+  const messages = await fetchOnDemandHistoryPageOnce(sock, anchorKey, anchorTimestampSeconds);
+  if (messages !== null) return messages;
+  console.log('[bot] Retrying the on-demand history request once - the first attempt may have just needed to establish a fresh session with the linked phone.');
+  return fetchOnDemandHistoryPageOnce(sock, anchorKey, anchorTimestampSeconds);
 }
 
 // The actual engine behind !resync (see commands/resync.js) - called via
