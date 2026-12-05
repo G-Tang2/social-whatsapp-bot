@@ -1574,11 +1574,14 @@ next week's list on its own, as soon as this one's social is assumed to
 have ended - no admin needed to type `!newlist` every week.
 
 There's no separate "end time" field anywhere - `!time` is the same
-freeform, best-effort-parsed start time "Vacancy warnings" above relies on,
-and nothing else tracks how long a social actually runs. So "ended" here is
-an approximation: the computed start instant, plus a fixed assumed
-duration (`AUTO_NEWLIST_DELAY_HOURS`, default 2 - see below). Once that
-passes, the bot runs the equivalent of `!newlist same`:
+freeform, best-effort-parsed start time "Vacancy warnings" above relies on.
+If `!time` happens to spell out a real end time too (e.g. "8pm - 10pm"),
+the bot reads that second time as the actual end of the social and uses it
+as-is. Only when it doesn't (e.g. just "8PM start") does the bot fall back
+to an approximation: the computed start instant, plus a fixed assumed
+duration (`AUTO_NEWLIST_DELAY_HOURS`, default 2 - see below). Once the
+(real or assumed) end time passes, the bot runs the equivalent of
+`!newlist same`:
 
 - Same day of the week as the outgoing list, one week later.
 - Location/courts/time all carried forward unchanged.
@@ -1595,7 +1598,8 @@ until an admin re-sets `!time` with an actual time in it. Turn it off with
 Configurable in `.env` (see `.env.example`):
 
 - `AUTO_NEWLIST_DELAY_HOURS` - how many hours after the computed start time
-  the social is assumed to have ended. Defaults to 2 if unset.
+  the social is assumed to have ended, used only when `!time` doesn't spell
+  out a real end time of its own. Defaults to 2 if unset.
 - Checked on the same `VACANCY_REMINDER_INTERVAL_MINUTES` cadence as
   vacancy warnings above - no separate interval setting.
 

@@ -12,6 +12,7 @@ const {
   parseDisplayDateForUpdate,
   nextOccurrenceOfSameWeekday,
   parseTimeOfDay,
+  parseEndTimeOfDay,
   zonedDateTimeToUtc,
   oneWeekAfter,
   addWeeks,
@@ -180,6 +181,32 @@ test('parseTimeOfDay: returns null when there is no recognizable time at all - n
   // A bare number with no am/pm and no colon (e.g. a court count leaking
   // in) must not be misread as an hour.
   assert.equal(parseTimeOfDay('6 courts'), null);
+});
+
+// --- parseEndTimeOfDay ---
+
+test('parseEndTimeOfDay: reads the SECOND 12-hour am/pm time in the string as the end time', () => {
+  assert.deepEqual(parseEndTimeOfDay('8pm - 10pm'), { hour: 22, minute: 0 });
+  assert.deepEqual(parseEndTimeOfDay('7pm-9pm'), { hour: 21, minute: 0 });
+  assert.deepEqual(parseEndTimeOfDay('8:30pm to 10:30 p.m.'), { hour: 22, minute: 30 });
+});
+
+test('parseEndTimeOfDay: falls back to a second bare 24-hour "HH:MM" only when no am/pm time is found', () => {
+  assert.deepEqual(parseEndTimeOfDay('20:00-22:00'), { hour: 22, minute: 0 });
+});
+
+test('parseEndTimeOfDay: returns null when only a start time (no second token) is present', () => {
+  assert.equal(parseEndTimeOfDay('8PM start'), null);
+  assert.equal(parseEndTimeOfDay('20:00 start'), null);
+  assert.equal(parseEndTimeOfDay('start time TBC'), null);
+  assert.equal(parseEndTimeOfDay(''), null);
+  assert.equal(parseEndTimeOfDay(null), null);
+});
+
+test('parseEndTimeOfDay: an am/pm start with no second am/pm token never falls back to a bare number', () => {
+  // Only one am/pm token present - the trailing bare number is a court
+  // count, not a second time, and must not be misread as an end time.
+  assert.equal(parseEndTimeOfDay('8pm start, 6 courts'), null);
 });
 
 // --- zonedDateTimeToUtc (lib/vacancyReminder.js's real-world use case) ---

@@ -363,6 +363,48 @@ function parseTimeOfDay(str) {
   return null;
 }
 
+// Best-effort extraction of an END time-of-day from `str` - the SECOND
+// recognizable time token in the same freeform !time text parseTimeOfDay
+// above reads the start from (e.g. "8pm - 10pm", "7pm-9pm", "20:00-22:00").
+// Returns { hour, minute } (24-hour) or null if a second, distinct time
+// token isn't found - callers must treat null as "no detectable end time
+// for this list," falling back to whatever fixed-duration assumption they'd
+// otherwise use (see lib/scheduledListAdvance.js's computeAssumedEndInstant).
+//
+// Same precedence as parseTimeOfDay: if ANY am/pm-style token is present
+// anywhere in the string, the end time must also be am/pm-style (the second
+// such token) - a lone trailing "22:00" alongside an am/pm start is never
+// read as the end time, same "don't mix formats" reasoning as
+// parseTimeOfDay itself only falling back to 24-hour when no am/pm time
+// exists at all. Only when there's no am/pm token anywhere does this look
+// for a second bare 24-hour token instead.
+//
+// Deliberately does NOT handle shorthand like "8-10pm" (a single am/pm
+// suffix implicitly covering both numbers) - parseTimeOfDay doesn't read
+// that shape as a start time either (it'd misread "10pm" as the start), so
+// there's no start time to pair an end time with in that case anyway.
+function parseEndTimeOfDay(str) {
+  if (typeof str !== 'string') return null;
+
+  const ampmMatches = [...str.matchAll(/\b(\d{1,2})(?:[:.]([0-5]\d))?\s*([ap])\.?\s*m\b\.?/gi)];
+  if (ampmMatches.length > 0) {
+    if (ampmMatches.length < 2) return null; // only a start time was found - no end to extract
+    const [, hourStr, minuteStr, meridiem] = ampmMatches[1];
+    let hour = Number(hourStr);
+    if (hour < 1 || hour > 12) return null;
+    const minute = minuteStr ? Number(minuteStr) : 0;
+    const isPM = meridiem.toLowerCase() === 'p';
+    if (isPM && hour !== 12) hour += 12;
+    if (!isPM && hour === 12) hour = 0;
+    return { hour, minute };
+  }
+
+  const militaryMatches = [...str.matchAll(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g)];
+  if (militaryMatches.length < 2) return null;
+  const [, hourStr, minuteStr] = militaryMatches[1];
+  return { hour: Number(hourStr), minute: Number(minuteStr) };
+}
+
 // The UTC offset (in minutes, e.g. 600 for UTC+10) `timeZone` is actually
 // at the instant `date` - computed by formatting `date` (an absolute
 // instant) as its wall-clock components IN `timeZone` via Intl, then
@@ -427,5 +469,6 @@ module.exports = {
   oneWeekAfter,
   addWeeks,
   parseTimeOfDay,
+  parseEndTimeOfDay,
   zonedDateTimeToUtc,
 };
