@@ -257,6 +257,7 @@ const {
   DisconnectReason,
   toNumber,
   proto,
+  jidDecode,
 } = require('@whiskeysockets/baileys');
 const P = require('pino');
 const qrcode = require('qrcode-terminal');
@@ -296,6 +297,7 @@ const {
   RESYNC_PAGE_SIZE,
   RESYNC_MAX_PAGES,
   RESYNC_FETCH_TIMEOUT_MS,
+  CIPHERTEXT_RECOVERY_THRESHOLD,
 } = config;
 
 // Real bug report: a corrupted WhatsApp session (the Signal protocol's
@@ -367,40 +369,118 @@ function sessionDesyncMatch(err) {
 }
 
 // Renames (never deletes outright - keeps the evidence, and the rename
-// itself is reversible) just the ONE session file identified from the
-// crash's own stack trace, so the next reconnect starts a fresh Signal
-// handshake with that ONE peer instead of repeating the exact same
-// undecryptable-message crash forever. Previously this required a human
-// to notice the crash, read the Troubleshooting section, and manually
-// `mv` the right file - this does the same targeted fix automatically,
-// right as the crash is being handled, before pm2's restart.
-//
-// Deliberately narrow: only ever touches a file whose name was derived
-// from THIS SPECIFIC crash's own stack trace (see
-// SIGNAL_ADDRESS_FROM_STACK above) - never a blanket "wipe auth_info"
-// action, and a missing/unreadable stack trace (or a file that's already
-// gone) just means nothing happens here, falling back to the plain hint
-// below rather than guessing. Returns the recovered file's basename on
-// success, or null if there was nothing to act on (no address found in
-// the stack, or no matching file on disk).
-function attemptSessionAutoRecovery(err) {
-  const stack = (err && err.stack) || '';
-  const addressMatch = SIGNAL_ADDRESS_FROM_STACK.exec(stack);
-  if (!addressMatch) return null;
-
-  const fileName = `session-${addressMatch[1]}.json`;
+// itself is reversible) just the ONE named session file, so the next
+// Signal exchange with that ONE peer starts a fresh handshake instead of
+// repeating the exact same undecryptable-message failure forever. Shared
+// by attemptSessionAutoRecovery (stack-trace-derived address, below) and
+// attemptSessionAutoRecoveryForJid (JID-derived address, further below) -
+// both just need to land on the right `session-<address>.json` name
+// first; the actual file operation and its logging are identical either
+// way. `successDetail` is appended to the success log line so each
+// caller can describe what happens NEXT in its own words (a crash's "next
+// reconnect" vs. CIPHERTEXT's "next message from this sender"). Returns
+// the recovered file's basename on success, or null if there was nothing
+// to act on (file already gone, or the rename itself failed).
+function renameCorruptedSessionFile(fileName, successDetail) {
   const filePath = path.join(AUTH_DIR, fileName);
   if (!fs.existsSync(filePath)) return null;
 
   const backupPath = `${filePath}.auto-recovered-${Date.now()}`;
   try {
     fs.renameSync(filePath, backupPath);
-    console.error(`[bot] Auto-recovery: renamed corrupted session file ${fileName} out of the way (backed up as ${path.basename(backupPath)}) - the next reconnect will start a fresh handshake with this one peer.`);
+    console.error(`[bot] Auto-recovery: renamed corrupted session file ${fileName} out of the way (backed up as ${path.basename(backupPath)}) - ${successDetail}`);
     return fileName;
   } catch (recoveryErr) {
     console.error(`[bot] Auto-recovery attempt failed for ${fileName} - falling back to the manual fix below:`, recoveryErr.message);
     return null;
   }
+}
+
+// Identifies the one session file from THIS SPECIFIC crash's own stack
+// trace (see SIGNAL_ADDRESS_FROM_STACK above) and hands it to
+// renameCorruptedSessionFile. Previously this required a human to notice
+// the crash, read the Troubleshooting section, and manually `mv` the
+// right file - this does the same targeted fix automatically, right as
+// the crash is being handled, before pm2's restart.
+//
+// Deliberately narrow: never a blanket "wipe auth_info" action, and a
+// missing/unreadable stack trace just means nothing happens here, falling
+// back to the plain hint below rather than guessing. Returns the
+// recovered file's basename on success, or null if there was nothing to
+// act on (no address found in the stack, or no matching file on disk).
+function attemptSessionAutoRecovery(err) {
+  const stack = (err && err.stack) || '';
+  const addressMatch = SIGNAL_ADDRESS_FROM_STACK.exec(stack);
+  if (!addressMatch) return null;
+  return renameCorruptedSessionFile(`session-${addressMatch[1]}.json`, 'the next reconnect will start a fresh handshake with this one peer.');
+}
+
+// Same "<user>.<device>" address shape SIGNAL_ADDRESS_FROM_STACK reads out
+// of a crash's stack trace, computed directly from a JID instead - for the
+// CIPHERTEXT case below, which never crashes (Baileys catches the
+// decryption failure internally - see decode-wa-message.js's own catch
+// block), so there's no stack trace to read one out of in the first
+// place. Mirrors Baileys' own jidToSignalProtocolAddress() exactly (see
+// node_modules/@whiskeysockets/baileys/lib/Signal/libsignal.js: `new
+// libsignal.ProtocolAddress(user, device || 0)`, whose `.toString()` is
+// verified to produce this same "<user>.<device>" string) - that's the
+// literal key Baileys persists the session under, so computing it
+// ourselves from the sender's JID is enough to land on the exact right
+// file without needing Baileys to tell us. Returns null for a JID that
+// doesn't even parse (shouldn't happen for a real message's own
+// msg.key.participant).
+function signalAddressForJid(jid) {
+  const decoded = jidDecode(jid);
+  if (!decoded || !decoded.user) return null;
+  return `${decoded.user}.${decoded.device || 0}`;
+}
+
+// groupId-independent (a Signal session is per-DEVICE, not per-group) count
+// of CONSECUTIVE undecryptable messages from each sender JID since their
+// last successfully-decrypted one - see handleMessage's messageStubType
+// CIPHERTEXT handling, the only reader/writer. In-memory only, like the
+// other pure runtime state in this file - a restart just starts counting
+// from 0 again, which is fine: the threshold is about catching a session
+// that's STILL broken after several real-world attempts, not about
+// surviving a restart.
+const ciphertextFailureCounts = new Map();
+
+// Called for every message from `jid` that DID decrypt successfully -
+// clears any accumulated CIPHERTEXT failure streak, so an isolated blip
+// (one dropped message in an otherwise healthy session) never slowly
+// creeps toward CIPHERTEXT_RECOVERY_THRESHOLD purely from unrelated,
+// long-ago failures.
+function resetCiphertextFailureCount(jid) {
+  if (ciphertextFailureCounts.has(jid)) ciphertextFailureCounts.delete(jid);
+}
+
+// Called for every message from `jid` that FAILED to decrypt
+// (messageStubType CIPHERTEXT). Counts consecutive failures for that one
+// sender and, once CIPHERTEXT_RECOVERY_THRESHOLD is reached, auto-renames
+// their session file via renameCorruptedSessionFile - the same fix a human
+// would otherwise have to apply by hand from the README's Troubleshooting
+// section. Deliberately NOT triggered on the very first failure: Baileys
+// already auto-requests a resend for every CIPHERTEXT message on its own
+// (see sendRetryRequest in messages-recv.js), which resolves the ordinary
+// transient case without any of this - forcing a full fresh handshake is
+// a bigger hammer, only worth reaching for once that built-in retry has
+// clearly stopped helping. Returns the recovered file's basename, or null
+// if the threshold hasn't been reached yet (or recovery failed/had
+// nothing to act on).
+function recordCiphertextFailureAndMaybeRecover(jid) {
+  const count = (ciphertextFailureCounts.get(jid) || 0) + 1;
+  if (count < CIPHERTEXT_RECOVERY_THRESHOLD) {
+    ciphertextFailureCounts.set(jid, count);
+    return null;
+  }
+
+  ciphertextFailureCounts.delete(jid); // reset regardless of outcome - don't re-attempt every single message from here on if the file's simply gone already
+  const address = signalAddressForJid(jid);
+  if (!address) return null;
+  return renameCorruptedSessionFile(
+    `session-${address}.json`,
+    'the next message from this sender will start a fresh handshake instead of repeating the same decryption failure.'
+  );
 }
 
 function logSessionDesyncHintIfMatched(err) {
@@ -1686,9 +1766,46 @@ async function handleMessage(sock, msg, upsertType, responseCollector) {
   const groupId = msg.key.remoteJid;
   if (!groupId || !groupId.endsWith('@g.us')) return; // only moderate group chats - a DM/status/etc. gets no response at all
 
-  if (!msg.message) return; // no real content (e.g. a reaction or protocol message) - nothing to record or act on
+  if (!msg.message) {
+    // A message that failed to decrypt (a Signal protocol session desync
+    // for that one sender - see SESSION_DESYNC_ERROR_PATTERNS above for
+    // the common cause) looks IDENTICAL here to a harmless reaction or
+    // protocol message: msg.message is empty either way. The one thing
+    // that tells them apart is messageStubType CIPHERTEXT - worth its own
+    // operator-visible trace (not DEBUG-gated), same "don't vanish with
+    // zero trace" reasoning as the dropped-catch-up-command/@-mention
+    // logging below: a real command or mention can be lost this way with
+    // nothing else in the logs to show it ever arrived. Real bug report:
+    // a production log showed this exact case repeating for one sender,
+    // entirely silent on our side (node_modules/libsignal's own raw
+    // console.error calls are the only place it showed up at all).
+    //
+    // By the time this fires, Baileys has ALREADY auto-requested a resend
+    // from the sender's own phone (see node_modules/@whiskeysockets/
+    // baileys/lib/Socket/messages-recv.js's sendRetryRequest) - that alone
+    // fixes the ordinary one-off case, so recordCiphertextFailureAndMaybeRecover
+    // only actually forces a fresh handshake once CIPHERTEXT_RECOVERY_THRESHOLD
+    // consecutive failures have piled up for this one sender (see its own
+    // doc comment for why not on the very first failure). Scoped to
+    // ALLOWED_GROUPS, same reasoning as the DEBUG log above this function -
+    // two deployments sharing one WhatsApp account both see every message
+    // Baileys delivers, regardless of either's own ALLOWED_GROUPS.
+    if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && ALLOWED_GROUPS.includes(groupId)) {
+      const senderJid = msg.key.participant || groupId;
+      const recoveredFile = recordCiphertextFailureAndMaybeRecover(senderJid);
+      console.log(
+        `[bot] Couldn't decrypt a message from ${senderJid} in ${groupId} - a Signal session desync for that sender. ${
+          recoveredFile
+            ? `Auto-recovered by renaming ${recoveredFile} after repeated failures from this sender.`
+            : "Baileys already auto-requested a resend; if it doesn't come through on its own, ask them to send it again."
+        } (see the README's "Running more than one deployment"/Troubleshooting sections if this keeps happening for the same person).`
+      );
+    }
+    return; // no real content (e.g. a reaction or protocol message) - nothing to record or act on
+  }
 
   const senderId = msg.key.participant || msg.key.remoteJid;
+  resetCiphertextFailureCount(senderId); // this message decrypted fine - any earlier failure streak for this sender is over
   const senderName = msg.pushName || senderId.split('@')[0];
   const text = getMessageText(msg).trim();
 
@@ -2268,4 +2385,5 @@ start().catch((err) => {
 module.exports = {
   sessionDesyncMatch,
   attemptSessionAutoRecovery,
+  signalAddressForJid,
 };

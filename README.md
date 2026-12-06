@@ -2005,6 +2005,25 @@ stops working days later:
   through `pm2 logs`), always `pm2 stop` it first - a manual
   `node index.js` running alongside its own still-live pm2 copy is
   exactly this same mistake.
+
+  **The SAME desync can also show up WITHOUT ever crashing the process**
+  - real bug report: a flood of `SessionError: Over 2000 messages into the
+  future` only ever showed up as libsignal's own raw `console.error` calls
+  (`Failed to decrypt message with any known session...`/`Session
+  error:...`), with pm2 reporting the process as perfectly healthy the
+  whole time. Baileys catches this one internally (it never throws up to
+  the process-level crash handling the paragraph above relies on) and
+  auto-requests a resend from the sender's phone on its own - but until
+  this is noticed, that sender's messages just silently fail to decrypt
+  with nothing in our own logs to show it. `handleMessage()` in `index.js`
+  watches for this specifically (a message with `messageStubType`
+  `CIPHERTEXT`) and logs `[bot] Couldn't decrypt a message from ...` so
+  it's visible either way. If Baileys' own auto-resend doesn't actually
+  fix it - `CIPHERTEXT_RECOVERY_THRESHOLD` (default 3) CONSECUTIVE
+  failures in a row from that same sender - the bot renames that one
+  sender's session file itself too (same `[bot] Auto-recovered by
+  renaming ...` logging), forcing a fresh handshake next time they
+  message, without waiting for a crash that's never going to happen.
 - **Two deployments CAN share one phone number** (each linked as its own
   companion device, like having WhatsApp Web open in two browsers) without
   hitting the problem above, as long as each still has its own `auth_info`
@@ -2126,6 +2145,12 @@ Check these in order:
    cases there's nothing left for you to do; just confirm it reconnected
    (`pm2 logs <name>` showing a fresh `[bot] Connected to WhatsApp.`) and
    that the SAME crash doesn't immediately repeat.
+   **Not seeing a crash at all, just `[bot] Couldn't decrypt a message
+   from ...` in ordinary (non-`--err`) logs?** Same underlying cause, but
+   this time Baileys caught it internally rather than crashing the
+   process - see "Running more than one deployment" above for why that
+   happens and how `CIPHERTEXT_RECOVERY_THRESHOLD` handles it the same
+   way, just after a few consecutive failures instead of immediately.
    If instead the log says auto-recovery couldn't identify a file (or the
    exact same crash keeps repeating even after it ran), the underlying
    problem is bigger than one session - the fix is the full manual reset:

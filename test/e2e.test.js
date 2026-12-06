@@ -176,6 +176,20 @@ const fakeBaileysModule = {
   // or passes a plain number through - see index.js's effectiveUpsertType(),
   // the only thing that actually calls this.
   toNumber: (t) => (typeof t === 'object' && t ? (typeof t.toNumber === 'function' ? t.toNumber() : t.low) : t || 0),
+  // Faithful copy of real Baileys' WABinary/jid-utils.js (verified
+  // directly against node_modules/@whiskeysockets/baileys) - index.js's
+  // signalAddressForJid() (the CIPHERTEXT auto-recovery path) relies on
+  // the exact same user/device split real Baileys uses to derive a
+  // Signal protocol address from a JID.
+  jidDecode: (jid) => {
+    const sepIdx = typeof jid === 'string' ? jid.indexOf('@') : -1;
+    if (sepIdx < 0) return undefined;
+    const server = jid.slice(sepIdx + 1);
+    const userCombined = jid.slice(0, sepIdx);
+    const [userAgent, device] = userCombined.split(':');
+    const user = userAgent.split('_')[0];
+    return { server, user, domainType: server === 'lid' ? 1 : 0, device: device ? +device : undefined };
+  },
   // Only the one enum value index.js's 'messaging-history.set' listener
   // actually compares against (see resync e2e tests below) - real
   // Baileys' proto.HistorySync.HistorySyncType.ON_DEMAND is 6.
@@ -189,6 +203,10 @@ const fakeBaileysModule = {
       PeerDataOperationRequestType: { HISTORY_SYNC_ON_DEMAND: 3 },
       ProtocolMessage: { Type: { PEER_DATA_OPERATION_REQUEST_MESSAGE: 16 } },
     },
+    // Only the one enum value index.js's handleMessage actually compares
+    // against (the undecryptable-message diagnostic) - real Baileys' value
+    // is 2.
+    WebMessageInfo: { StubType: { CIPHERTEXT: 2 } },
   },
 };
 
@@ -270,7 +288,7 @@ function getLastGeminiPromptText() {
 // session-auto-recovery tests further down - these are exported
 // specifically BECAUSE the real process.on handlers that call them can't
 // be safely triggered from a test (they call process.exit(1)).
-const { sessionDesyncMatch, attemptSessionAutoRecovery } = require('../index');
+const { sessionDesyncMatch, attemptSessionAutoRecovery, signalAddressForJid } = require('../index');
 const ai = require('../ai'); // same DATA_DIR as index.js, so toggling here is visible to it
 const welcome = require('../welcome'); // same DATA_DIR as index.js, so toggling here is visible to it
 const autoNewlist = require('../autoNewlist'); // same DATA_DIR as index.js, so toggling here is visible to it
@@ -282,7 +300,7 @@ const adminCheck = require('../lib/adminCheck'); // invalidate() - see the taggi
 // just read `commands[rawCmd]`/`rawCommands[...]` off this shared object at
 // call time rather than holding their own destructured copy.
 const { commands, rawCommands } = require('../commands');
-const { COMMAND_PREFIX } = require('../lib/config');
+const { COMMAND_PREFIX, CIPHERTEXT_RECOVERY_THRESHOLD } = require('../lib/config');
 const { formatList, SECTION_DIVIDER } = require('../lib/helpers');
 
 let fakeMsgCounter = 0;
@@ -2144,6 +2162,119 @@ test('e2e: a catch-up (append) message that does NOT mention the bot logs nothin
     console.log = originalLog;
   }
   assert.ok(!logged.some((line) => /Dropped an @-mention/.test(line)), `expected no dropped-mention diagnostic, got: ${JSON.stringify(logged)}`);
+});
+
+// Real bug report: a Signal session desync for one sender made every
+// message from them fail to decrypt - silent on our side (only
+// libsignal's own raw console.error calls showed it at all), since an
+// undecryptable message has no msg.message, same as a harmless reaction
+// or protocol message. Covers index.js's handleMessage reading
+// messageStubType CIPHERTEXT (2 here, matching the fake proto mock near
+// the top of this file) to tell the two apart and log a trace for the
+// genuinely lost case.
+test('e2e: an undecryptable message (messageStubType CIPHERTEXT) logs a diagnostic line instead of vanishing with no trace', async () => {
+  const upsertHandler = capturedHandlers['messages.upsert'];
+  const msg = {
+    key: { remoteJid: GROUP_ID, participant: 'jordan@s.whatsapp.net', fromMe: false, id: 'E2ECIPHERTEXT1' },
+    messageStubType: 2, // proto.WebMessageInfo.StubType.CIPHERTEXT
+    messageTimestamp: Math.floor(Date.now() / 1000),
+  };
+  const originalLog = console.log;
+  const logged = [];
+  console.log = (...args) => logged.push(args.join(' '));
+  try {
+    await upsertHandler({ messages: [msg], type: 'notify' });
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(
+    logged.some((line) => /Couldn't decrypt a message from jordan@s\.whatsapp\.net/.test(line)),
+    `expected a diagnostic log line about the undecryptable message, got: ${JSON.stringify(logged)}`
+  );
+});
+
+test('e2e: a message with no content and no CIPHERTEXT stub (e.g. a reaction) logs no undecryptable-message diagnostic', async () => {
+  const upsertHandler = capturedHandlers['messages.upsert'];
+  const msg = {
+    key: { remoteJid: GROUP_ID, participant: 'jordan@s.whatsapp.net', fromMe: false, id: 'E2EREACTION1' },
+    messageTimestamp: Math.floor(Date.now() / 1000),
+  };
+  const originalLog = console.log;
+  const logged = [];
+  console.log = (...args) => logged.push(args.join(' '));
+  try {
+    await upsertHandler({ messages: [msg], type: 'notify' });
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(!logged.some((line) => /Couldn't decrypt a message/.test(line)), `expected no undecryptable-message diagnostic, got: ${JSON.stringify(logged)}`);
+});
+
+// --- CIPHERTEXT auto-recovery: rename the sender's session file once
+// CIPHERTEXT_RECOVERY_THRESHOLD CONSECUTIVE decrypt failures pile up for
+// them (see index.js's recordCiphertextFailureAndMaybeRecover) ---
+
+async function deliverCiphertext(from) {
+  const upsertHandler = capturedHandlers['messages.upsert'];
+  fakeMsgCounter += 1;
+  const msg = {
+    key: { remoteJid: GROUP_ID, participant: from, fromMe: false, id: `E2ECIPHERTEXT${fakeMsgCounter}` },
+    messageStubType: 2, // proto.WebMessageInfo.StubType.CIPHERTEXT
+    messageTimestamp: Math.floor(Date.now() / 1000),
+  };
+  await upsertHandler({ messages: [msg], type: 'notify' });
+}
+
+test('e2e: CIPHERTEXT_RECOVERY_THRESHOLD consecutive decrypt failures from the same sender auto-renames their session file', async () => {
+  const sender = 'ciphertextthreshold@s.whatsapp.net';
+  const authDir = path.join(tmpDir, 'auth_info');
+  fs.mkdirSync(authDir, { recursive: true });
+  const sessionFile = path.join(authDir, 'session-ciphertextthreshold.0.json');
+  fs.writeFileSync(sessionFile, '{"fake":"session data"}');
+
+  const originalLog = console.log;
+  const logged = [];
+  console.log = (...args) => logged.push(args.join(' '));
+  try {
+    for (let i = 0; i < CIPHERTEXT_RECOVERY_THRESHOLD - 1; i++) {
+      await deliverCiphertext(sender);
+    }
+    assert.equal(fs.existsSync(sessionFile), true, 'expected the session file to still be in place before the threshold is reached');
+
+    await deliverCiphertext(sender); // the Nth, threshold-reaching failure
+  } finally {
+    console.log = originalLog;
+  }
+
+  assert.equal(fs.existsSync(sessionFile), false, 'expected the session file to have been renamed out of the way once the threshold was reached');
+  const backups = fs.readdirSync(authDir).filter((f) => f.startsWith('session-ciphertextthreshold.0.json.auto-recovered-'));
+  assert.equal(backups.length, 1, 'expected exactly one renamed backup file');
+  assert.ok(logged.some((line) => /Auto-recovered by renaming/.test(line)), `expected a log line about the auto-recovery, got: ${JSON.stringify(logged)}`);
+});
+
+test('e2e: a successful decrypt in between resets the consecutive-failure count, so unrelated old failures never trigger recovery', async () => {
+  const sender = 'ciphertextresetprobe@s.whatsapp.net';
+  const authDir = path.join(tmpDir, 'auth_info');
+  fs.mkdirSync(authDir, { recursive: true });
+  const sessionFile = path.join(authDir, 'session-ciphertextresetprobe.0.json');
+  fs.writeFileSync(sessionFile, '{"fake":"session data"}');
+
+  for (let i = 0; i < CIPHERTEXT_RECOVERY_THRESHOLD - 1; i++) {
+    await deliverCiphertext(sender);
+  }
+  await deliver('just chatting', { from: sender, type: 'notify' }); // a real, successfully-decrypted message resets the streak
+  for (let i = 0; i < CIPHERTEXT_RECOVERY_THRESHOLD - 1; i++) {
+    await deliverCiphertext(sender);
+  }
+
+  assert.equal(fs.existsSync(sessionFile), true, 'expected the session file to still be in place - the success in between should have reset the failure streak');
+});
+
+test("signalAddressForJid: matches real Baileys' own <user>.<device> Signal protocol address format", () => {
+  assert.equal(signalAddressForJid('jordan@s.whatsapp.net'), 'jordan.0');
+  assert.equal(signalAddressForJid('jordan:5@s.whatsapp.net'), 'jordan.5');
+  assert.equal(signalAddressForJid('999888777@lid'), '999888777.0');
+  assert.equal(signalAddressForJid('not-a-jid'), null);
 });
 
 test('e2e: a live @-mention while !ai is off logs a diagnostic line instead of vanishing with no trace', async () => {
