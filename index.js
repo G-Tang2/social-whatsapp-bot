@@ -483,6 +483,65 @@ function recordCiphertextFailureAndMaybeRecover(jid) {
   );
 }
 
+// Tracks/reacts to Signal decrypt health for EVERY incoming message,
+// regardless of chat type. Deliberately called from the messages.upsert
+// listener itself (below), NOT from inside handleMessage - handleMessage
+// returns immediately for anything that isn't a group chat (see its own
+// "only moderate group chats" check), but a decrypt failure can happen for
+// ANY chat Baileys delivers an event for, including the account's own
+// self pn<->lid "peer" exchanges, which have no groupId at all. Real bug
+// report: an earlier version of this lived inside handleMessage, so a
+// self-peer CIPHERTEXT (a real production log showed exactly this -
+// address matching the bot's OWN lid from creds.json, not a contact's)
+// silently bailed out at that very same check before ever reaching it,
+// making the whole feature dead code for the one case that actually
+// needed it.
+//
+// A message that failed to decrypt (messageStubType CIPHERTEXT) looks
+// IDENTICAL to a harmless reaction or protocol message otherwise - both
+// have no real msg.message - which is why this, not handleMessage's own
+// `!msg.message` check, is the one place that actually tells them apart.
+//
+// By the time this fires, Baileys has ALREADY auto-requested a resend
+// from the sender's own phone (see node_modules/@whiskeysockets/baileys/
+// lib/Socket/messages-recv.js's sendRetryRequest) - that alone fixes the
+// ordinary one-off case, so recordCiphertextFailureAndMaybeRecover only
+// actually forces a fresh handshake once CIPHERTEXT_RECOVERY_THRESHOLD
+// consecutive failures have piled up for this one sender (see its own
+// doc comment for why not on the very first failure).
+//
+// A GROUP chat's logging/recovery stays scoped to ALLOWED_GROUPS, same
+// "two deployments sharing one WhatsApp account both see every group's
+// traffic regardless of either one's own configured groups" reasoning as
+// the DEBUG log in handleMessage. A NON-group chat (the self pn<->lid
+// case, or an actual DM) has no groupId to scope by at all, and - per the
+// README's "Running more than one deployment" section - each deployment's
+// own Signal session state is never actually shared with another
+// deployment anyway, even when they share one WhatsApp account, so it's
+// always handled regardless of ALLOWED_GROUPS.
+function handleCiphertextStatus(msg) {
+  const senderJid = msg.key.participant || msg.key.remoteJid;
+  if (!senderJid) return;
+
+  if (msg.messageStubType !== proto.WebMessageInfo.StubType.CIPHERTEXT) {
+    resetCiphertextFailureCount(senderJid); // decrypted fine (even if content-less, e.g. a reaction) - any earlier failure streak for this sender is over
+    return;
+  }
+
+  const groupId = msg.key.remoteJid;
+  const isGroupChat = Boolean(groupId && groupId.endsWith('@g.us'));
+  if (isGroupChat && !ALLOWED_GROUPS.includes(groupId)) return;
+
+  const recoveredFile = recordCiphertextFailureAndMaybeRecover(senderJid);
+  console.log(
+    `[bot] Couldn't decrypt a message from ${senderJid}${isGroupChat ? ` in ${groupId}` : ' (not a group chat - likely the account\'s own self pn<->lid session)'} - a Signal session desync for that sender. ${
+      recoveredFile
+        ? `Auto-recovered by renaming ${recoveredFile} after repeated failures from this sender.`
+        : "Baileys already auto-requested a resend; if it doesn't come through on its own, ask them to send it again."
+    } (see the README's "Running more than one deployment"/Troubleshooting sections if this keeps happening for the same person).`
+  );
+}
+
 function logSessionDesyncHintIfMatched(err) {
   if (!sessionDesyncMatch(err)) return;
   const recoveredFile = attemptSessionAutoRecovery(err);
@@ -979,6 +1038,7 @@ async function start() {
 
     for (const msg of messages) {
       try {
+        handleCiphertextStatus(msg); // every chat type, not just groups - see its own doc comment for why this can't live inside handleMessage
         await handleMessage(sock, msg, effectiveUpsertType(msg, type));
       } catch (err) {
         console.error('[bot] Error handling message:', err);
@@ -1766,46 +1826,19 @@ async function handleMessage(sock, msg, upsertType, responseCollector) {
   const groupId = msg.key.remoteJid;
   if (!groupId || !groupId.endsWith('@g.us')) return; // only moderate group chats - a DM/status/etc. gets no response at all
 
-  if (!msg.message) {
-    // A message that failed to decrypt (a Signal protocol session desync
-    // for that one sender - see SESSION_DESYNC_ERROR_PATTERNS above for
-    // the common cause) looks IDENTICAL here to a harmless reaction or
-    // protocol message: msg.message is empty either way. The one thing
-    // that tells them apart is messageStubType CIPHERTEXT - worth its own
-    // operator-visible trace (not DEBUG-gated), same "don't vanish with
-    // zero trace" reasoning as the dropped-catch-up-command/@-mention
-    // logging below: a real command or mention can be lost this way with
-    // nothing else in the logs to show it ever arrived. Real bug report:
-    // a production log showed this exact case repeating for one sender,
-    // entirely silent on our side (node_modules/libsignal's own raw
-    // console.error calls are the only place it showed up at all).
-    //
-    // By the time this fires, Baileys has ALREADY auto-requested a resend
-    // from the sender's own phone (see node_modules/@whiskeysockets/
-    // baileys/lib/Socket/messages-recv.js's sendRetryRequest) - that alone
-    // fixes the ordinary one-off case, so recordCiphertextFailureAndMaybeRecover
-    // only actually forces a fresh handshake once CIPHERTEXT_RECOVERY_THRESHOLD
-    // consecutive failures have piled up for this one sender (see its own
-    // doc comment for why not on the very first failure). Scoped to
-    // ALLOWED_GROUPS, same reasoning as the DEBUG log above this function -
-    // two deployments sharing one WhatsApp account both see every message
-    // Baileys delivers, regardless of either's own ALLOWED_GROUPS.
-    if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && ALLOWED_GROUPS.includes(groupId)) {
-      const senderJid = msg.key.participant || groupId;
-      const recoveredFile = recordCiphertextFailureAndMaybeRecover(senderJid);
-      console.log(
-        `[bot] Couldn't decrypt a message from ${senderJid} in ${groupId} - a Signal session desync for that sender. ${
-          recoveredFile
-            ? `Auto-recovered by renaming ${recoveredFile} after repeated failures from this sender.`
-            : "Baileys already auto-requested a resend; if it doesn't come through on its own, ask them to send it again."
-        } (see the README's "Running more than one deployment"/Troubleshooting sections if this keeps happening for the same person).`
-      );
-    }
-    return; // no real content (e.g. a reaction or protocol message) - nothing to record or act on
-  }
+  // CIPHERTEXT (undecryptable) messages are handled earlier, in the
+  // messages.upsert listener itself (see handleCiphertextStatus) - BEFORE
+  // this function is even called, since a decrypt failure can happen for
+  // ANY chat Baileys delivers an event for, including the account's own
+  // self pn<->lid "peer" exchanges, which have no groupId at all and would
+  // never reach this point (see the @g.us check right above). This
+  // function only ever looks at group chats either way, so a plain
+  // content-less message (a reaction, a protocol message, or - now
+  // already handled upstream - a CIPHERTEXT stub) is simply nothing to
+  // record or act on here.
+  if (!msg.message) return;
 
   const senderId = msg.key.participant || msg.key.remoteJid;
-  resetCiphertextFailureCount(senderId); // this message decrypted fine - any earlier failure streak for this sender is over
   const senderName = msg.pushName || senderId.split('@')[0];
   const text = getMessageText(msg).trim();
 

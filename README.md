@@ -2015,10 +2015,15 @@ stops working days later:
   the process-level crash handling the paragraph above relies on) and
   auto-requests a resend from the sender's phone on its own - but until
   this is noticed, that sender's messages just silently fail to decrypt
-  with nothing in our own logs to show it. `handleMessage()` in `index.js`
-  watches for this specifically (a message with `messageStubType`
-  `CIPHERTEXT`) and logs `[bot] Couldn't decrypt a message from ...` so
-  it's visible either way. If Baileys' own auto-resend doesn't actually
+  with nothing in our own logs to show it. The `messages.upsert` listener
+  in `index.js` watches for this specifically (a message with
+  `messageStubType` `CIPHERTEXT`) and logs `[bot] Couldn't decrypt a
+  message from ...` so it's visible either way - for ANY chat, not just
+  groups (a real report of this had the failing address match the
+  account's own self pn<->lid identity, not a contact, which is exactly
+  the "two companions sharing one number" case just above - this has to
+  live outside `handleMessage()`, which only ever looks at group chats, to
+  actually catch that). If Baileys' own auto-resend doesn't actually
   fix it - `CIPHERTEXT_RECOVERY_THRESHOLD` (default 3) CONSECUTIVE
   failures in a row from that same sender - the bot renames that one
   sender's session file itself too (same `[bot] Auto-recovered by

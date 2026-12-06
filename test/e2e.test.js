@@ -2225,6 +2225,24 @@ async function deliverCiphertext(from) {
   await upsertHandler({ messages: [msg], type: 'notify' });
 }
 
+// Same as deliverCiphertext above, but for a chat that ISN'T a group at
+// all (no `participant`, `remoteJid` itself is the sender) - e.g. the
+// account's own self pn<->lid "peer" session. Regression coverage for a
+// real production report: this exact shape (remoteJid matching the bot's
+// OWN lid from creds.json, no groupId) used to bail out silently at
+// handleMessage's "only moderate group chats" check before the CIPHERTEXT
+// handling (originally living inside handleMessage) ever ran.
+async function deliverCiphertextNonGroup(remoteJid) {
+  const upsertHandler = capturedHandlers['messages.upsert'];
+  fakeMsgCounter += 1;
+  const msg = {
+    key: { remoteJid, fromMe: false, id: `E2ECIPHERTEXTSELF${fakeMsgCounter}` },
+    messageStubType: 2, // proto.WebMessageInfo.StubType.CIPHERTEXT
+    messageTimestamp: Math.floor(Date.now() / 1000),
+  };
+  await upsertHandler({ messages: [msg], type: 'notify' });
+}
+
 test('e2e: CIPHERTEXT_RECOVERY_THRESHOLD consecutive decrypt failures from the same sender auto-renames their session file', async () => {
   const sender = 'ciphertextthreshold@s.whatsapp.net';
   const authDir = path.join(tmpDir, 'auth_info');
@@ -2268,6 +2286,43 @@ test('e2e: a successful decrypt in between resets the consecutive-failure count,
   }
 
   assert.equal(fs.existsSync(sessionFile), true, 'expected the session file to still be in place - the success in between should have reset the failure streak');
+});
+
+// Regression for the real production report: this exact scenario (a
+// CIPHERTEXT failure whose remoteJid is the account's own self pn<->lid
+// identity, not a group) used to never log anything at all, since the
+// handling lived inside handleMessage, which bails out before this point
+// for any chat that isn't a group.
+test('e2e: an undecryptable message on a NON-group chat (e.g. the self pn<->lid session) still logs a diagnostic - previously silently missed entirely', async () => {
+  const selfJid = '212004736348198:19@lid';
+  const originalLog = console.log;
+  const logged = [];
+  console.log = (...args) => logged.push(args.join(' '));
+  try {
+    await deliverCiphertextNonGroup(selfJid);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(
+    logged.some((line) => line.includes(`Couldn't decrypt a message from ${selfJid}`) && /not a group chat/.test(line)),
+    `expected a diagnostic log line about the undecryptable non-group message, got: ${JSON.stringify(logged)}`
+  );
+});
+
+test('e2e: CIPHERTEXT_RECOVERY_THRESHOLD consecutive failures on a NON-group chat still auto-renames the session file (not scoped to ALLOWED_GROUPS)', async () => {
+  const selfJid = '212004736348198:19@lid';
+  const authDir = path.join(tmpDir, 'auth_info');
+  fs.mkdirSync(authDir, { recursive: true });
+  const sessionFile = path.join(authDir, 'session-212004736348198.19.json');
+  fs.writeFileSync(sessionFile, '{"fake":"session data"}');
+
+  for (let i = 0; i < CIPHERTEXT_RECOVERY_THRESHOLD; i++) {
+    await deliverCiphertextNonGroup(selfJid);
+  }
+
+  assert.equal(fs.existsSync(sessionFile), false, 'expected the self pn<->lid session file to have been renamed out of the way once the threshold was reached');
+  const backups = fs.readdirSync(authDir).filter((f) => f.startsWith('session-212004736348198.19.json.auto-recovered-'));
+  assert.equal(backups.length, 1, 'expected exactly one renamed backup file');
 });
 
 test("signalAddressForJid: matches real Baileys' own <user>.<device> Signal protocol address format", () => {
