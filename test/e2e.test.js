@@ -2325,6 +2325,59 @@ test('e2e: CIPHERTEXT_RECOVERY_THRESHOLD consecutive failures on a NON-group cha
   assert.equal(backups.length, 1, 'expected exactly one renamed backup file');
 });
 
+// Regression for a real production report: after the auto-recovery above
+// actually fires, the session can still stay stuck (nothing forced a
+// brand-new handshake) - every subsequent failure used to log a full
+// diagnostic line forever, flooding pm2 logs. Covers the throttling fix:
+// one final "still stuck" message once recovery's been exhausted, then
+// silence until a success resets it.
+test('e2e: once CIPHERTEXT recovery is exhausted for a sender (no session file left to rename), further failures stay silent instead of logging forever', async () => {
+  const sender = 'ciphertextexhausted@s.whatsapp.net';
+  // Deliberately no session file created on disk - simulates the
+  // real-world case where an EARLIER streak already renamed it away.
+  const originalLog = console.log;
+  const logged = [];
+  console.log = (...args) => logged.push(args.join(' '));
+  try {
+    for (let i = 0; i < CIPHERTEXT_RECOVERY_THRESHOLD; i++) {
+      await deliverCiphertext(sender); // reaches the threshold on the last of these
+    }
+    assert.ok(
+      logged.some((line) => /Still can't decrypt messages from ciphertextexhausted.*after already attempting auto-recovery/.test(line)),
+      `expected a one-time "still stuck" message once the threshold was reached with no file to rename, got: ${JSON.stringify(logged)}`
+    );
+
+    logged.length = 0; // clear - checking ONLY what happens from here on
+    for (let i = 0; i < 5; i++) {
+      await deliverCiphertext(sender);
+    }
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(logged.length, 0, `expected total silence for this sender after recovery was exhausted, got: ${JSON.stringify(logged)}`);
+});
+
+test('e2e: a successful decrypt lifts CIPHERTEXT recovery-exhausted silence - a fresh problem (or a post-re-link recovery) logs at full volume again', async () => {
+  const sender = 'ciphertextexhaustedreset@s.whatsapp.net';
+  for (let i = 0; i < CIPHERTEXT_RECOVERY_THRESHOLD; i++) {
+    await deliverCiphertext(sender); // exhausts recovery (no session file on disk)
+  }
+  await deliver('all good now', { from: sender, type: 'notify' }); // a real, successfully-decrypted message
+
+  const originalLog = console.log;
+  const logged = [];
+  console.log = (...args) => logged.push(args.join(' '));
+  try {
+    await deliverCiphertext(sender);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(
+    logged.some((line) => line.includes(`Couldn't decrypt a message from ${sender}`)),
+    `expected normal logging to resume after a successful decrypt lifted the exhausted state, got: ${JSON.stringify(logged)}`
+  );
+});
+
 test("signalAddressForJid: matches real Baileys' own <user>.<device> Signal protocol address format", () => {
   assert.equal(signalAddressForJid('jordan@s.whatsapp.net'), 'jordan.0');
   assert.equal(signalAddressForJid('jordan:5@s.whatsapp.net'), 'jordan.5');

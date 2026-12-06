@@ -2029,6 +2029,15 @@ stops working days later:
   sender's session file itself too (same `[bot] Auto-recovered by
   renaming ...` logging), forcing a fresh handshake next time they
   message, without waiting for a crash that's never going to happen.
+  **This rename alone doesn't GUARANTEE a fix** - nothing forces the other
+  side to actually send a fresh handshake, so a persistently drifting
+  session (the self pn<->lid case below especially) can keep failing
+  afterward with no file left to rename. Rather than log the same already-
+  reported failure forever, the bot logs ONE final `[bot] Still can't
+  decrypt messages from ...` line once recovery's been attempted with
+  nothing to act on, then goes quiet for that sender until a message from
+  them actually decrypts successfully (or you do the manual re-link
+  below).
 - **Two deployments CAN share one phone number** (each linked as its own
   companion device, like having WhatsApp Web open in two browsers) without
   hitting the problem above, as long as each still has its own `auth_info`

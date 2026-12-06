@@ -445,42 +445,72 @@ function signalAddressForJid(jid) {
 // surviving a restart.
 const ciphertextFailureCounts = new Map();
 
+// Senders for whom CIPHERTEXT_RECOVERY_THRESHOLD has already been reached
+// once AND the rename attempt found nothing left to act on (the file was
+// already gone - i.e. a PRIOR streak already tried this exact fix and it
+// didn't actually re-establish a session, so the same failure just keeps
+// recurring). Real bug report: without this, handleCiphertextStatus logged
+// a full diagnostic line for literally every single subsequent failed
+// message forever - accurate, but pure noise once we already know the
+// one automatic fix available has been tried and the session is still
+// stuck (nothing short of a manual re-link - see the README - will change
+// that). Same "warn once per condition, not every tick" reasoning as e.g.
+// autoNewlistScheduler's own warnUnparseableTimeOnce, just keyed by
+// sender instead of by group. Cleared the moment any message from that
+// sender decrypts successfully (see resetCiphertextFailureCount) - a
+// genuinely fresh problem, or the SAME sender after a manual re-link, logs
+// at full volume again from scratch.
+const ciphertextRecoveryExhausted = new Set();
+
 // Called for every message from `jid` that DID decrypt successfully -
 // clears any accumulated CIPHERTEXT failure streak, so an isolated blip
 // (one dropped message in an otherwise healthy session) never slowly
 // creeps toward CIPHERTEXT_RECOVERY_THRESHOLD purely from unrelated,
-// long-ago failures.
+// long-ago failures. Also lifts the "already exhausted, stay quiet" state
+// above, since a successful decrypt is proof the session is healthy again.
 function resetCiphertextFailureCount(jid) {
   if (ciphertextFailureCounts.has(jid)) ciphertextFailureCounts.delete(jid);
+  if (ciphertextRecoveryExhausted.has(jid)) ciphertextRecoveryExhausted.delete(jid);
 }
 
 // Called for every message from `jid` that FAILED to decrypt
-// (messageStubType CIPHERTEXT). Counts consecutive failures for that one
-// sender and, once CIPHERTEXT_RECOVERY_THRESHOLD is reached, auto-renames
-// their session file via renameCorruptedSessionFile - the same fix a human
-// would otherwise have to apply by hand from the README's Troubleshooting
-// section. Deliberately NOT triggered on the very first failure: Baileys
-// already auto-requests a resend for every CIPHERTEXT message on its own
-// (see sendRetryRequest in messages-recv.js), which resolves the ordinary
-// transient case without any of this - forcing a full fresh handshake is
-// a bigger hammer, only worth reaching for once that built-in retry has
-// clearly stopped helping. Returns the recovered file's basename, or null
-// if the threshold hasn't been reached yet (or recovery failed/had
-// nothing to act on).
+// (messageStubType CIPHERTEXT), UNLESS ciphertextRecoveryExhausted already
+// has `jid` (see handleCiphertextStatus, which skips calling this at all
+// in that case - nothing left to attempt). Counts consecutive failures for
+// that one sender and, once CIPHERTEXT_RECOVERY_THRESHOLD is reached,
+// auto-renames their session file via renameCorruptedSessionFile - the
+// same fix a human would otherwise have to apply by hand from the
+// README's Troubleshooting section. Deliberately NOT triggered on the
+// very first failure: Baileys already auto-requests a resend for every
+// CIPHERTEXT message on its own (see sendRetryRequest in
+// messages-recv.js), which resolves the ordinary transient case without
+// any of this - forcing a full fresh handshake is a bigger hammer, only
+// worth reaching for once that built-in retry has clearly stopped
+// helping.
+//
+// Returns `{ reachedThreshold, recoveredFile }`: `reachedThreshold` is
+// true only on the ONE call per streak that actually attempted recovery
+// (regardless of whether it found a file to rename) - the caller uses
+// this to decide whether to mark the sender ciphertextRecoveryExhausted.
+// `recoveredFile` is the renamed file's basename, or null if the
+// threshold hasn't been reached yet, or was reached but there was nothing
+// to rename (already gone from an earlier attempt).
 function recordCiphertextFailureAndMaybeRecover(jid) {
   const count = (ciphertextFailureCounts.get(jid) || 0) + 1;
   if (count < CIPHERTEXT_RECOVERY_THRESHOLD) {
     ciphertextFailureCounts.set(jid, count);
-    return null;
+    return { reachedThreshold: false, recoveredFile: null };
   }
 
   ciphertextFailureCounts.delete(jid); // reset regardless of outcome - don't re-attempt every single message from here on if the file's simply gone already
   const address = signalAddressForJid(jid);
-  if (!address) return null;
-  return renameCorruptedSessionFile(
-    `session-${address}.json`,
-    'the next message from this sender will start a fresh handshake instead of repeating the same decryption failure.'
-  );
+  const recoveredFile = address
+    ? renameCorruptedSessionFile(
+        `session-${address}.json`,
+        'the next message from this sender will start a fresh handshake instead of repeating the same decryption failure.'
+      )
+    : null;
+  return { reachedThreshold: true, recoveredFile };
 }
 
 // Tracks/reacts to Signal decrypt health for EVERY incoming message,
@@ -532,13 +562,30 @@ function handleCiphertextStatus(msg) {
   const isGroupChat = Boolean(groupId && groupId.endsWith('@g.us'));
   if (isGroupChat && !ALLOWED_GROUPS.includes(groupId)) return;
 
-  const recoveredFile = recordCiphertextFailureAndMaybeRecover(senderJid);
+  // Already tried the one automatic fix available for this sender, and it
+  // didn't actually clear the problem (see ciphertextRecoveryExhausted's
+  // own doc comment) - every message after that point is the SAME already-
+  // reported failure, not new information, so stay quiet rather than
+  // logging it again. A manual re-link (or the sender's own session
+  // spontaneously recovering) is what lifts this, via
+  // resetCiphertextFailureCount on the next successful decrypt.
+  if (ciphertextRecoveryExhausted.has(senderJid)) return;
+
+  const chatDescription = isGroupChat ? ` in ${groupId}` : " (not a group chat - likely the account's own self pn<->lid session)";
+  const { reachedThreshold, recoveredFile } = recordCiphertextFailureAndMaybeRecover(senderJid);
+
+  if (!reachedThreshold) {
+    console.log(
+      `[bot] Couldn't decrypt a message from ${senderJid}${chatDescription} - a Signal session desync for that sender. Baileys already auto-requested a resend; if it doesn't come through on its own, ask them to send it again. (see the README's "Running more than one deployment"/Troubleshooting sections if this keeps happening for the same person).`
+    );
+    return;
+  }
+
+  ciphertextRecoveryExhausted.add(senderJid); // whether or not a file was actually found below, this is everything automatic recovery can do - further failures for this sender go quiet until a success resets it
   console.log(
-    `[bot] Couldn't decrypt a message from ${senderJid}${isGroupChat ? ` in ${groupId}` : ' (not a group chat - likely the account\'s own self pn<->lid session)'} - a Signal session desync for that sender. ${
-      recoveredFile
-        ? `Auto-recovered by renaming ${recoveredFile} after repeated failures from this sender.`
-        : "Baileys already auto-requested a resend; if it doesn't come through on its own, ask them to send it again."
-    } (see the README's "Running more than one deployment"/Troubleshooting sections if this keeps happening for the same person).`
+    recoveredFile
+      ? `[bot] Couldn't decrypt a message from ${senderJid}${chatDescription} - a Signal session desync for that sender. Auto-recovered by renaming ${recoveredFile} after repeated failures from this sender. (see the README's "Running more than one deployment"/Troubleshooting sections if this keeps happening for the same person).`
+      : `[bot] Still can't decrypt messages from ${senderJid}${chatDescription} after already attempting auto-recovery (no session file was left to rename - a prior attempt already tried this) - the session is likely stuck and needs a manual re-link to actually fix (see the README's "Running more than one deployment"/Troubleshooting sections). Further failures from this sender won't be logged again until one succeeds.`
   );
 }
 
