@@ -511,6 +511,62 @@ evalTest('a nickname matching TWO different entries ("Nick" against both "Nichol
   assert.match(uncertain.question, /nicholas l/i, 'expected the question to name "Nicholas L" as the other real candidate');
 });
 
+// Real bug report: "harry out" against a list that ALSO contains a longer
+// name sharing the same start ("harry Li") and "+digit" guest entries under
+// the same base name ("harry+1"/"harry+2"/"harry+3") made the model treat
+// the exact "harry" match as ambiguous and collapse it to a bare, name-less
+// self-action (argText: "") - which then fails in commands/list.js's
+// handleOut() with "Can't remove you from a list you're not even on!"
+// because the sender's own WhatsApp name didn't match any entry. An EXACT
+// spelling match must always win outright; those other entries are
+// different people, never competing readings of "harry".
+evalTest('an exact name match ("harry out") against a list with similar-but-different entries ("harry Li", "harry+1/2/3") resolves to the exact match, not a bare self-action', async () => {
+  const listText = `Badminton Social - Fri 5th Dec
+Courts 1-4, 7:30pm
+Clubhouse
+
+*Attendance* (28/30):
+1. harry
+2. Amy
+3. Ben
+4. Chloe
+5. David
+6. Ella
+7. Frank
+8. Grace
+9. harry Li
+10. Ivy
+11. Jack
+12. Kate
+13. harry+1
+14. harry+2
+15. harry+3
+16. Liam
+17. Mia
+18. Noah
+19. Olivia
+20. Peter
+21. Quinn
+22. Ruby
+23. Sam
+24. Tara
+25. Uma
+26. Victor
+27. Wendy
+28. Bryan
+
+Waitlist:
+(none)
+
+*Payment due*:
+harry, Amy, Ben, Chloe`;
+  const result = await interpretMessage('harry out', { listText });
+  assert.ok(result, 'expected a parsed result, not null');
+  const action = result.actions.find((a) => a.command === 'out' && a.confidence === 'high');
+  assert.ok(action, `expected a high-confidence "out" action, got: ${JSON.stringify(result.actions)}`);
+  assert.match(action.argText, /^harry$/, `expected argText to be exactly "harry" (not blank, not "harry Li", not "harry+1"), got: "${action.argText}"`);
+});
+
 // --- "clearpayments" (everyone's paid up) must fire for a short, terse
 // affirmative statement, not just a fuller sentence, but never for the
 // REVERSE (someone hasn't paid) just because it also mentions "paid" -
