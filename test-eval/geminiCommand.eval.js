@@ -675,3 +675,55 @@ $16 to payID: 0413455423
   assert.equal(action.confidence, 'high', `expected high confidence (bare verb = the sender, unambiguous), got: ${JSON.stringify(action)}`);
   assert.equal(action.argText, '', `expected empty argText (the sender), got: "${action.argText}"`);
 });
+
+// Real bug report: "remove Steven from the 28th Nov pending payment list as
+// he was sick" (a dated sub-group reference, explicitly about the payment
+// list) got misread as "out" (attendance removal) rather than "paid" (the
+// bot's only way to clear a payment-due entry) - the verb "remove" pulled
+// toward "out" even though the target was unambiguously the payment-due
+// section. "out" only ever touches Attendance/Waitlist, so it failed with
+// "Couldn't remove, my apologies: Steven - not on the list" even though
+// Steven was plainly on the payment list, just not the social one.
+evalTest('"remove X from the <date> pending payment list" maps to "paid", never "out", even though "remove" sounds like leaving the social list', async () => {
+  const listText = `12th Dec Sat
+Energy badminton centre
+Courts 16-18 (3)
+8pm-11pm
+
+──────────
+*Attendance* (7/18)
+
+1. Keith
+2. Andrew
+3. Rachel
+4. Khunn
+5. Bryan
+6. NJ
+7. Han
+
+──────────
+*Payment*
+$18 to payID: 0413455423
+
+*5th Dec Sat*
+1. Rachel
+2. Khunn
+3. NJ
+4. Jr
+5. Ant
+6. Khyle
+7. Charlie
+8. Wes
+9. Dylan+1
+
+*28th Nov Sat*
+1. Steven`;
+  const result = await interpretMessage('remove Steven from the 28th Nov pending payment list as he was sick', { listText, senderName: 'Andrew' });
+  assert.ok(result, 'expected a parsed result, not null');
+  const outAction = result.actions.find((a) => a.command === 'out' && a.confidence === 'high');
+  assert.ok(!outAction, `must never map to a high-confidence "out" - Steven is only on the payment list, not Attendance. Got: ${JSON.stringify(result.actions)}`);
+  const paidAction = findAction(result, 'paid');
+  assert.ok(paidAction, `expected a "paid" action, got: ${JSON.stringify(result.actions)}`);
+  assert.equal(paidAction.confidence, 'high', `expected high confidence, got: ${JSON.stringify(paidAction)}`);
+  assert.match(paidAction.argText, /\bsteven\b/i);
+});
