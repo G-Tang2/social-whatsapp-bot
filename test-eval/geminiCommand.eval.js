@@ -157,6 +157,28 @@ evalTest('"add 2 more friends" against a sender who already has Preston+1/+2 on 
   assert.equal(inAction.argText.trim(), '+2');
 });
 
+// Real bug report: "add me plus1" against a real, populated list (where the
+// sender ISN'T the first entry) generated a guest placeholder named after
+// WHOEVER HAPPENED TO BE FIRST ON THE LIST ("Keith+1") instead of the
+// sender's own name ("Amy+1") - the model had no way to know the sender's
+// real name (interpretMessage() never received it) and silently guessed
+// one from the CURRENT LIST instead of asking or falling back safely. Fixed
+// by threading the sender's real name through as a new SENDER prompt line
+// (see buildPrompt()/interpretMessage()'s `senderName` param) - BARE GUEST
+// COUNT above now uses that for the sender's own count, never a name picked
+// off the CURRENT LIST. Reproduced 8/8 times before the fix.
+evalTest('"add me plus1" generates a guest placeholder from the SENDER line, never from an unrelated name already on the CURRENT LIST', async () => {
+  const listText = '*Attendance* (24/24)\n\n1. Keith\n2. Tu\n3. Bao\n4. Stella\n5. Garvin\n6. Ron\n7. Harry\n8. dave+1';
+  const result = await interpretMessage('add me plus1', { listText, senderName: 'Amy' });
+  assert.ok(result, 'expected a parsed result, not null');
+  const inActions = result.actions.filter((a) => a.command === 'in');
+  assert.ok(inActions.length, `expected at least one "in" action, got: ${JSON.stringify(result.actions)}`);
+  const guestAction = inActions.find((a) => /\+1/.test(a.argText));
+  assert.ok(guestAction, `expected a guest-placeholder "in" action, got: ${JSON.stringify(inActions)}`);
+  assert.match(guestAction.argText, /^amy\+1$/i, `expected the guest placeholder to be "Amy+1", got: "${guestAction.argText}"`);
+  assert.doesNotMatch(guestAction.argText, /keith/i, 'must never pick a name off the CURRENT LIST for the sender\'s own guest placeholder');
+});
+
 // --- "+N" no longer includes the sender by default - only combined with
 // an explicit "me" token does the sender get added alongside the N
 // guests. Real product decision: bare "+N" should mean "N friends of

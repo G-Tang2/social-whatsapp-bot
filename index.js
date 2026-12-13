@@ -1412,7 +1412,7 @@ async function buildAiMentionPromptContext({ sock, msg, groupId, text }) {
 
 async function handleAiMention({ sock, msg, groupId, senderId, senderName, text, reply, postList }) {
   const { cleanedText, listText, todayLabel, regularPlayersText, priorBotMessage } = await buildAiMentionPromptContext({ sock, msg, groupId, text });
-  let interpretation = await interpretMessage(cleanedText, { listText, todayLabel, regularPlayersText, priorBotMessage });
+  let interpretation = await interpretMessage(cleanedText, { listText, todayLabel, regularPlayersText, priorBotMessage, senderName });
 
   // Gemini being slow/transiently unavailable (interpretMessage()'s own
   // `timedOut: true` - see its doc comment in lib/geminiCommand.js) is NOT
@@ -1432,7 +1432,7 @@ async function handleAiMention({ sock, msg, groupId, senderId, senderName, text,
   if (interpretation && interpretation.timedOut) {
     await reply(formatAiStillWorkingReply());
     while (interpretation && interpretation.timedOut) {
-      interpretation = await interpretMessage(cleanedText, { listText, todayLabel, regularPlayersText, priorBotMessage });
+      interpretation = await interpretMessage(cleanedText, { listText, todayLabel, regularPlayersText, priorBotMessage, senderName });
     }
   }
 
@@ -1447,13 +1447,33 @@ async function handleAiMention({ sock, msg, groupId, senderId, senderName, text,
   // (a plausible misread this bot can't fully rule out from behavior
   // alone), came back with an unexpected shape, or something else - rather
   // than reasoning about it blind after the fact.
+  //
+  // Real bug report: this used to log only `text`/`interpretation` - a
+  // misclassification couldn't be reproduced afterward without guessing at
+  // the exact listText/todayLabel/regularPlayersText/priorBotMessage that
+  // were actually fed into the prompt at the time (the CURRENT LIST in
+  // particular changes every time someone joins/leaves/pays), so
+  // re-running interpretMessage() later against a hand-reconstructed
+  // approximation of the list routinely came back with the CORRECT
+  // answer, proving nothing about what actually went wrong live. Logging
+  // the exact prompt inputs alongside the result means a future misfire
+  // can be replayed byte-for-byte instead of reconstructed from memory/a
+  // screenshot.
   if (DEBUG && ALLOWED_GROUPS.includes(groupId)) {
     // console.log's default object-inspection depth is 2 - interpretation.
     // actions[N] (the actual command/argText/confidence/question this is
     // FOR) sits one level deeper than that, so passing the object directly
     // here printed it as a useless "[Object]"/"[Array]" the first time this
     // logging was added. JSON.stringify has no such depth limit.
-    console.log('[debug] AI interpretation', JSON.stringify({ text: cleanedText, interpretation }, null, 2));
+    console.log('[debug] AI interpretation', JSON.stringify({
+      text: cleanedText,
+      senderName,
+      listText,
+      todayLabel,
+      regularPlayersText,
+      priorBotMessage,
+      interpretation,
+    }, null, 2));
   }
 
   const actions = interpretation && interpretation.actions;
@@ -1622,7 +1642,7 @@ async function handleAiMentionCatchUp({ sock, msg, groupId, senderId, senderName
   const { cleanedText, listText, todayLabel, regularPlayersText, priorBotMessage } = await buildAiMentionPromptContext({ sock, msg, groupId, text });
   let interpretation;
   try {
-    interpretation = await interpretMessage(cleanedText, { listText, todayLabel, regularPlayersText, priorBotMessage });
+    interpretation = await interpretMessage(cleanedText, { listText, todayLabel, regularPlayersText, priorBotMessage, senderName });
   } catch (err) {
     console.error(`[bot] Error interpreting a caught-up @-mention in ${groupId} (from ${senderId}):`, err);
     return;
