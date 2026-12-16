@@ -179,6 +179,27 @@ evalTest('"add me plus1" generates a guest placeholder from the SENDER line, nev
   assert.doesNotMatch(guestAction.argText, /keith/i, 'must never pick a name off the CURRENT LIST for the sender\'s own guest placeholder');
 });
 
+// Real bug report: Eric (WhatsApp display name "Eric Kok") sent "Eric K
+// paid" - "Eric K" is his own entry on the payment-due list, spelled
+// differently from his WhatsApp name. SELF+OTHERS SPLIT's "never write the
+// sender's own name" rule collapsed this to a bare "" self-paid action,
+// which then failed to resolve (resolveOwnDue's identity/fuzzy matching
+// couldn't bridge "Eric Kok" -> "Eric K") even though the exact text he
+// typed was sitting right there on the list - the bot told him "you're not
+// on the payment list". Fixed with an explicit out/paid exact-match carve-
+// out in SELF+OTHERS SPLIT (resolving its conflict with FLEXIBLE NAME
+// MATCHING's own "never dilute an exact match into...a bare, name-less
+// self-action" rule). Reproduced 6/6 times before the fix.
+evalTest('"Eric K paid" keeps the exact-matching stated name as argText, never collapses it to a bare self-action that can fail identity/fuzzy matching', async () => {
+  const listText = '*Attendance* (3/30)\n\n1. Jason\n2. Eric K\n3. eugene\n\n──────────\n*Payment*\n$18 payid 0425 351 938\n\n*16th Dec Wed*\n1. Jason\n2. Eric K\n3. eugene';
+  const result = await interpretMessage('Eric K paid', { listText, senderName: 'Eric Kok' });
+  assert.ok(result, 'expected a parsed result, not null');
+  const paidAction = findAction(result, 'paid');
+  assert.ok(paidAction, `expected a "paid" action, got: ${JSON.stringify(result.actions)}`);
+  assert.equal(paidAction.confidence, 'high', `expected "high" confidence, got: ${JSON.stringify(paidAction)}`);
+  assert.match(paidAction.argText, /^eric k$/i, `expected argText "Eric K" (not collapsed to a bare self-action), got: "${paidAction.argText}"`);
+});
+
 // --- "+N" no longer includes the sender by default - only combined with
 // an explicit "me" token does the sender get added alongside the N
 // guests. Real product decision: bare "+N" should mean "N friends of
