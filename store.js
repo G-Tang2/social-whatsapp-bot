@@ -2050,6 +2050,29 @@ function cancelSocial(groupId, weeks = 1) {
   return { entries: cancelledEntries, waitlist: cancelledWaitlist };
 }
 
+// Changes how long an ALREADY-cancelled social stays cancelled for,
+// without re-running cancelSocial()'s own side effects (re-wiping
+// entries/waitlist, which are already empty - nothing's been able to
+// sign up since the original cancellation - and re-returning them for a
+// fresh "who's off the hook" announcement, which already went out once
+// and shouldn't repeat for a mere duration change). Leaves `current.date`
+// untouched - lib/cancelledSocialResumeScheduler.js counts the new
+// `cancelledWeeks` from that same original date, same as the first
+// cancellation did. Resets `cancelledResumeCreated` so the scheduler's
+// one-shot guard is fresh against the new, possibly-later end date - see
+// commands/admin.js's !cancelsocial for the typed command this comes
+// from. No-op (the caller should check `current.cancelled` first) if the
+// social isn't actually cancelled right now.
+function setCancelledWeeks(groupId, weeks) {
+  const all = readAll();
+  if (!all[groupId]) all[groupId] = emptyGroupState();
+  const current = all[groupId].current;
+  if (!current.cancelled) return;
+  current.cancelledWeeks = Math.max(1, Math.round(weeks) || 1);
+  current.cancelledResumeCreated = false;
+  writeAll(all);
+}
+
 // Marks this cancelled cycle's automatic resume as already handled - see
 // cancelSocial()'s own doc comment on `cancelledWeeks`/
 // `cancelledResumeCreated` and lib/cancelledSocialResumeScheduler.js,
@@ -2461,6 +2484,7 @@ module.exports = {
   applyListUpdate,
   clearList,
   cancelSocial,
+  setCancelledWeeks,
   clearDuePayments,
   markPaid,
   newList,

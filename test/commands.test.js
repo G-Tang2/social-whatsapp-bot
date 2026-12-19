@@ -1390,7 +1390,7 @@ test('handleCancelSocial: a plain text reply (no mentions) when nobody was on th
   assert.match(replies[0], /nobody was even signed up/i);
 });
 
-test('handleCancelSocial: running it again on an already-cancelled social is a no-op with its own reply', async () => {
+test('handleCancelSocial: running it again on an already-cancelled social with no week count is a no-op pointing at the two real options', async () => {
   const groupId = freshGroupId();
   const sock = createFakeSock({ admins: ['admin@s.whatsapp.net'] });
   store.cancelSocial(groupId);
@@ -1399,6 +1399,43 @@ test('handleCancelSocial: running it again on an already-cancelled social is a n
   await adminCommands.handleCancelSocial(ctx);
 
   assert.match(replies[0], /already cancelled/i);
+  assert.equal(store.getCurrentEvent(groupId).cancelledWeeks, 1); // unchanged - nothing was given to change it to
+});
+
+// Real request: let an admin change how long an ALREADY-cancelled social
+// stays cancelled for (extend or shorten), instead of being stuck with
+// whatever number they first typed until the whole thing resumes.
+test('handleCancelSocial: a week count given while already cancelled UPDATES the duration instead of refusing, without re-wiping entries or re-announcing', async () => {
+  const groupId = freshGroupId();
+  const sock = createFakeSock({ admins: ['admin@s.whatsapp.net'] });
+  store.setDate(groupId, '2026-08-20');
+  store.addEntry(groupId, 'Grace', 'alex@s.whatsapp.net', true);
+  store.cancelSocial(groupId, 2); // wipes Grace's entry as part of the real first cancellation
+
+  const { ctx, replies } = makeCtx({ sock, groupId, senderId: 'admin@s.whatsapp.net', argText: '5' });
+  await adminCommands.handleCancelSocial(ctx);
+
+  const event = store.getCurrentEvent(groupId);
+  assert.equal(event.cancelledWeeks, 5);
+  assert.equal(event.cancelled, true);
+  assert.equal(event.date, '2026-08-20'); // original date untouched - the scheduler counts from here
+  assert.ok(replies.some((r) => /next 5 weeks/i.test(r)));
+  assert.ok(replies.some((r) => /24th Sep/i.test(r))); // 2026-08-20 + 5 weeks
+  assert.equal(sock.sentMessages.length, 1); // only the reply above - no second "who's off the hook" announcement, no postList
+});
+
+test('handleCancelSocial: shortening an already-cancelled social to 1 week pluralizes correctly', async () => {
+  const groupId = freshGroupId();
+  const sock = createFakeSock({ admins: ['admin@s.whatsapp.net'] });
+  store.setDate(groupId, '2026-08-20');
+  store.cancelSocial(groupId, 4);
+
+  const { ctx, replies } = makeCtx({ sock, groupId, senderId: 'admin@s.whatsapp.net', argText: '1' });
+  await adminCommands.handleCancelSocial(ctx);
+
+  assert.equal(store.getCurrentEvent(groupId).cancelledWeeks, 1);
+  assert.ok(replies.some((r) => /next 1 week\b/i.test(r)));
+  assert.ok(!replies.some((r) => /1 weeks/i.test(r)));
 });
 
 // --- Real request: let !cancelsocial take a week count, and tell the

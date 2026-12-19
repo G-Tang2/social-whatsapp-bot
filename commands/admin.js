@@ -30,6 +30,7 @@ const {
   allowFromWaitlist,
   clearList,
   cancelSocial,
+  setCancelledWeeks,
   clearDuePayments,
   applyListUpdate,
   newList,
@@ -147,6 +148,16 @@ const MAX_CANCEL_SOCIAL_WEEKS = 52;
 // lib/autoNewlistScheduler.js already uses - this happens regardless of
 // whether that separate !autonewlist toggle is on, since it's resuming
 // from an explicit admin action, not the general weekly advance.
+//
+// Running this AGAIN while already cancelled, WITH a week count, changes
+// how long for (store.js's setCancelledWeeks()) - this is the one case
+// that doesn't re-wipe entries/waitlist or re-announce who's off the
+// hook, since nothing's been able to sign up since the original
+// cancellation and that announcement already went out once. A bare
+// !cancelsocial with no number, while already cancelled, still just
+// points the admin at either giving a number (to change it) or !newlist
+// (to end it outright) - defaulting that to "1 week" would silently
+// shrink a longer cancellation nobody asked to shrink.
 async function handleCancelSocial(ctx) {
   const { sock, msg, groupId, senderId, argText, reply, postList } = ctx;
   const admin = await isGroupAdmin(sock, groupId, senderId);
@@ -154,13 +165,23 @@ async function handleCancelSocial(ctx) {
     await reply('Only a group admin can cancel the social - nice try, though!');
     return;
   }
-  if (getCurrentEvent(groupId).cancelled) {
-    await reply(`This social's already cancelled - run ${COMMAND_PREFIX}newlist to start a fresh one.`);
+  const weeksMatch = (argText || '').trim().match(/^(\d+)/);
+  const event = getCurrentEvent(groupId);
+  if (event.cancelled) {
+    if (!weeksMatch) {
+      await reply(`This social's already cancelled - give me a number of weeks (e.g. ${COMMAND_PREFIX}cancelsocial 3) to change how long for, or ${COMMAND_PREFIX}newlist to start a fresh one now.`);
+      return;
+    }
+    const weeks = Math.min(MAX_CANCEL_SOCIAL_WEEKS, Math.max(1, parseInt(weeksMatch[1], 10)));
+    setCancelledWeeks(groupId, weeks);
+    const resumeDate = event.date ? addWeeks(event.date, weeks) : null;
+    await reply(
+      `Updated - that's now the next ${weeks} week${weeks === 1 ? '' : 's'} called off${resumeDate ? `, I'll automatically start a fresh list for ${formatDisplayDate(resumeDate)} once the last of those has passed` : ''}.`
+    );
     return;
   }
-  const weeksMatch = (argText || '').trim().match(/^(\d+)/);
   const weeks = weeksMatch ? Math.min(MAX_CANCEL_SOCIAL_WEEKS, Math.max(1, parseInt(weeksMatch[1], 10))) : 1;
-  const originalDate = getCurrentEvent(groupId).date;
+  const originalDate = event.date;
   const { entries, waitlist } = cancelSocial(groupId, weeks);
   const cancelMsg = formatCancelledSocialMessage([...entries, ...waitlist]);
   if (cancelMsg) {
