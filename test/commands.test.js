@@ -1475,6 +1475,20 @@ test('handleIn: refuses a bare !in against a cancelled social, but a fresh !newl
   assert.equal(store.getCurrentEvent(groupId).entries.length, 1);
 });
 
+// Real bug report: handleOut had no matching guard - leaving a cancelled
+// social was silently a no-op instead of telling the sender it's
+// cancelled, unlike handleIn's own check just above.
+test('handleOut: refuses a bare !out against a cancelled social, with its own reply', async () => {
+  const groupId = freshGroupId();
+  const sock = createFakeSock({ admins: ['admin@s.whatsapp.net'] });
+  store.addEntry(groupId, 'Grace', 'alex@s.whatsapp.net', true);
+  store.cancelSocial(groupId);
+
+  const { ctx, replies } = makeCtx({ sock, groupId, senderId: 'alex@s.whatsapp.net', senderName: 'Grace', argText: '' });
+  await listCommands.handleOut(ctx);
+  assert.match(replies[0], /cancelled/i);
+});
+
 test('handleLimit: raising the limit promotes people off the waitlist with a tagged mention', async () => {
   const groupId = freshGroupId();
   const sock = createFakeSock({ admins: ['admin@s.whatsapp.net'] });

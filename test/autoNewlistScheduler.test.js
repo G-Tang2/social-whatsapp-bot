@@ -135,6 +135,25 @@ test('a second check right after does not double-fire', async () => {
   assert.equal(sock.sentMessages.length, 1); // still just the one - the new list starts 7 days out, not past its own end time
 });
 
+// Real bug report: a multi-week !cancelsocial has its own resume schedule
+// (lib/cancelledSocialResumeScheduler.js, gated on `cancelledWeeks`), but
+// this scheduler had no idea a cancellation was even in progress - it
+// would fire the moment the FIRST cancelled week's assumed end time
+// passed and post a brand new, non-cancelled list, silently undoing the
+// rest of a multi-week cancellation well before it was supposed to end.
+test('does nothing once a social has been cancelled, even with the toggle on and well past the assumed end time', async () => {
+  const groupId = freshGroupId();
+  autoNewlist.setEnabled(groupId, true);
+  const originalDate = setUpList(groupId, { hoursAgo: AUTO_NEWLIST_DELAY_HOURS + 1 });
+  store.cancelSocial(groupId, 3);
+
+  const sock = createFakeSock({});
+  await checkAutoNewlist(sock);
+  assert.equal(sock.sentMessages.length, 0);
+  assert.equal(store.getCurrentEvent(groupId).date, originalDate);
+  assert.equal(store.getCurrentEvent(groupId).cancelled, true);
+});
+
 test('an unparseable !time is skipped without crashing', async () => {
   const groupId = freshGroupId();
   autoNewlist.setEnabled(groupId, true);

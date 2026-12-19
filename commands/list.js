@@ -911,6 +911,19 @@ async function handleLeaveTournament(ctx, rest, paidFlag) {
 async function handleOut(ctx) {
   const { sock, msg, groupId, senderId, senderName, argText, upsertType, reply, postList } = ctx;
   const isCatchUp = upsertType === 'append';
+
+  // Same guard as handleIn's own, and for the same reason - a cancelled
+  // cycle (store.js's cancelSocial()) has nothing live left to leave
+  // either, named or bare, admin or not, until !newlist starts an
+  // entirely fresh one. Checked before anything else below, same as
+  // handleIn.
+  if (getCurrentEvent(groupId).cancelled) {
+    if (!isCatchUp) {
+      await reply(`This social's been cancelled - nothing to leave right now.`);
+    }
+    return { command: 'out', senderName, argText, cancelled: true };
+  }
+
   // See handleIn's matching comment - a leading "paid" keyword (e.g.
   // "!out paid" or "!out paid Grace, Henry") lets someone leave and confirm
   // payment in one message. A leading "tournament" keyword (e.g. "!out
