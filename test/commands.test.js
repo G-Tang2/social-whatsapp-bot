@@ -3077,6 +3077,47 @@ test('handleDate: rejects non-admins and invalid dates, and does not touch anyth
   assert.equal(event.duePayments[0].name, 'Grace');
 });
 
+// Real request: !date/!location/!time are the three fields lib/weather.js's
+// forecast depends on matching (see store.js's emptyGroupState() doc
+// comment on `weather`) - changing any of them should refresh the
+// forecast immediately rather than leaving the group's weather line
+// stale/null until the next scheduled 4pm refresh (same reasoning as
+// !newlist's own immediate fetch, further above).
+for (const [cmdName, argText, locationOverride] of [
+  ['handleDate', '27/08', 'Weather Force-Update Test Venue (date)'],
+  ['handleLocation', 'Weather Force-Update Test Venue (location)', null],
+  ['handleTime', '9PM start', 'Weather Force-Update Test Venue (time)'],
+]) {
+  test(`${cmdName}: fetches the weather forecast immediately on a successful change`, async () => {
+    const groupId = freshGroupId();
+    const sock = createFakeSock({ admins: ['admin@s.whatsapp.net'] });
+    store.setDate(groupId, '2026-08-20');
+    if (locationOverride) store.setLocation(groupId, locationOverride);
+    const expectedLocation = locationOverride || argText; // handleLocation's own argText IS the new location
+
+    const realFetch = global.fetch;
+    let geocodeCalls = 0;
+    global.fetch = async (url) => {
+      if (url.includes('geocoding-api')) {
+        geocodeCalls += 1;
+        return { ok: true, json: async () => ({ results: [{ latitude: -37.95, longitude: 145.15 }] }) };
+      }
+      const requestedDate = new URL(url).searchParams.get('start_date');
+      return { ok: true, json: async () => ({ daily: { time: [requestedDate], weathercode: [0], temperature_2m_max: [25] } }) };
+    };
+    try {
+      const { ctx } = makeCtx({ sock, groupId, senderId: 'admin@s.whatsapp.net', argText });
+      await adminCommands[cmdName](ctx);
+    } finally {
+      global.fetch = realFetch;
+    }
+
+    assert.equal(geocodeCalls, 1, 'expected exactly one fresh geocode call');
+    const event = store.getCurrentEvent(groupId);
+    assert.deepEqual(event.weather, { date: event.date, location: expectedLocation, icon: '☀️', tempC: 25 });
+  });
+}
+
 // Real request: don't just dead-end a non-admin's paste - invite them to
 // reply with what they actually want, which messageMentionsBot() (index.js)
 // already treats as addressing the bot, so it gets handled via the real

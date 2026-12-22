@@ -90,6 +90,26 @@ const {
   buildQuotePreviewMsg,
 } = require('../lib/helpers');
 
+// Shared by !newlist/!date/!location/!time - date/location/time are the
+// three fields lib/weather.js's forecast actually depends on (see
+// store.js's emptyGroupState() doc comment on `weather` for the date/
+// location match check; !time doesn't currently change what's fetched at
+// all, since the forecast is daily, not hourly, but it's harmless to
+// refresh anyway and keeps all three admin commands consistent rather
+// than only two of them staying fresh immediately). Fetches right away
+// rather than leaving the group's weather line stale/null until lib/
+// weather.js's next scheduled 4pm refresh - caught rather than awaited-
+// and-left-to-throw, since a slow/failed Open-Meteo call should never be
+// the reason one of these commands itself fails or stalls longer than
+// necessary.
+async function forceWeatherUpdate(groupId) {
+  try {
+    await updateWeatherForGroup(groupId);
+  } catch (err) {
+    console.error(`[weather] Failed to force-update weather for ${groupId}:`, err.message);
+  }
+}
+
 async function handleClear(ctx) {
   const { sock, groupId, senderId, reply, postList } = ctx;
   const admin = await isGroupAdmin(sock, groupId, senderId);
@@ -331,19 +351,7 @@ async function handleNewlist(ctx) {
   // No separate confirmation message on success - you were authorized,
   // so the action just happens, and the posted list below is the proof.
   newList(groupId, resolvedDate, details);
-
-  // Fetch this fresh cycle's forecast right away rather than leaving it
-  // null until lib/weather.js's next scheduled 4pm refresh - a brand new
-  // list posted below is the first thing people actually see, so it
-  // shouldn't have to wait up to a day just for the weather line. Caught
-  // rather than awaited-and-left-to-throw: a slow/failed Open-Meteo call
-  // should never be the reason !newlist itself fails or stalls longer
-  // than necessary.
-  try {
-    await updateWeatherForGroup(groupId);
-  } catch (err) {
-    console.error(`[newlist] Failed to fetch weather for ${groupId}:`, err.message);
-  }
+  await forceWeatherUpdate(groupId);
 
   // Optional "with <names>" clause immediately pre-populates the brand
   // new list, so e.g. "!newlist 20/08 EBC | 13-18 | 8PM start with Alice,
@@ -417,6 +425,7 @@ async function handleDate(ctx) {
   // the action just happens, and the posted list (with the corrected date
   // in its header) is the proof.
   setDate(groupId, resolvedDate);
+  await forceWeatherUpdate(groupId);
   await postList();
 }
 
@@ -447,6 +456,7 @@ async function handleLocation(ctx) {
   // so the action just happens, and the posted list (with the new
   // location in its header) is the proof.
   setLocation(groupId, argText);
+  await forceWeatherUpdate(groupId);
   await postList();
 }
 
@@ -540,6 +550,7 @@ async function handleTime(ctx) {
   // so the action just happens, and the posted list (with the new
   // time in its header) is the proof.
   setTime(groupId, argText);
+  await forceWeatherUpdate(groupId);
   await postList();
 }
 
