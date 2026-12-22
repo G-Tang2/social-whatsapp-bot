@@ -1817,8 +1817,8 @@ test('handleNewlist: fetches this fresh cycle\'s weather immediately rather than
   const location = 'Weather Integration Test Venue';
   const realFetch = global.fetch;
   global.fetch = async (url) => {
-    if (url.includes('geocoding-api')) {
-      return { ok: true, json: async () => ({ results: [{ latitude: -37.95, longitude: 145.15 }] }) };
+    if (url.includes('nominatim')) {
+      return { ok: true, json: async () => [{ lat: '-37.95', lon: '145.15' }] };
     }
     // Echoes back whatever date was actually requested, since the real
     // resolved date (parseTypedDate's "next upcoming occurrence of DD/MM")
@@ -3098,9 +3098,9 @@ for (const [cmdName, argText, locationOverride] of [
     const realFetch = global.fetch;
     let geocodeCalls = 0;
     global.fetch = async (url) => {
-      if (url.includes('geocoding-api')) {
+      if (url.includes('nominatim')) {
         geocodeCalls += 1;
-        return { ok: true, json: async () => ({ results: [{ latitude: -37.95, longitude: 145.15 }] }) };
+        return { ok: true, json: async () => [{ lat: '-37.95', lon: '145.15' }] };
       }
       const requestedDate = new URL(url).searchParams.get('start_date');
       return { ok: true, json: async () => ({ daily: { time: [requestedDate], weathercode: [0], temperature_2m_max: [25] } }) };

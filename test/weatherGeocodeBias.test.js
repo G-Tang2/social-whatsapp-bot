@@ -21,7 +21,11 @@ process.env.WEATHER_GEOCODE_COUNTRY_CODE = 'AU';
 process.env.WEATHER_GEOCODE_REGION = 'Victoria';
 
 const store = require('../store');
-const { updateWeatherForGroup } = require('../lib/weather');
+const { updateWeatherForGroup, resetGeocodeCacheForTests } = require('../lib/weather');
+
+// See test/weather.test.js's own use of this - DEFAULT_WEATHER_LOCATION
+// is a single fixed cache key every test here could fall through to.
+test.beforeEach(() => resetGeocodeCacheForTests());
 
 let groupIdx = 0;
 function freshGroupId() {
@@ -39,33 +43,31 @@ test.afterEach(() => {
   global.fetch = realFetch;
 });
 
-test('geocodeLocation: both knobs set - sends countryCode in the query, and prefers the candidate whose admin1 matches WEATHER_GEOCODE_REGION over the first-ranked one', async () => {
+test('geocodeLocation: both knobs set - sends countrycodes in the query, and prefers the candidate whose address.state matches WEATHER_GEOCODE_REGION over the first-ranked one', async () => {
   const groupId = freshGroupId();
   store.setDate(groupId, '2026-08-20');
   store.setLocation(groupId, 'Springvale');
 
   let geocodeUrl = null;
   global.fetch = async (url) => {
-    if (url.includes('geocoding-api')) {
+    if (url.includes('nominatim')) {
       geocodeUrl = url;
-      // Same real-world shape found testing against Open-Meteo: the
+      // Same real-world shape found testing against Nominatim: the
       // first-ranked result is the WRONG same-named place, Victoria's
       // the real one further down the list.
-      return jsonResponse({
-        results: [
-          { latitude: -23.57, longitude: 145.91, admin1: 'Queensland' },
-          { latitude: -31.86, longitude: 149.84, admin1: 'New South Wales' },
-          { latitude: -37.95, longitude: 145.15, admin1: 'Victoria' },
-        ],
-      });
+      return jsonResponse([
+        { lat: '-23.57', lon: '145.91', address: { state: 'Queensland' } },
+        { lat: '-31.86', lon: '149.84', address: { state: 'New South Wales' } },
+        { lat: '-37.95', lon: '145.15', address: { state: 'Victoria' } },
+      ]);
     }
     return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [25] } });
   };
 
   await updateWeatherForGroup(groupId);
 
-  assert.ok(geocodeUrl.includes('countryCode=AU'), `expected countryCode=AU in the geocoding URL, got: ${geocodeUrl}`);
-  assert.ok(geocodeUrl.includes('count=10'), `expected count=10 (more candidates to filter) once a region is configured, got: ${geocodeUrl}`);
+  assert.ok(geocodeUrl.includes('countrycodes=au'), `expected countrycodes=au in the geocoding URL, got: ${geocodeUrl}`);
+  assert.ok(geocodeUrl.includes('limit=10'), `expected limit=10 (more candidates to filter) once a region is configured, got: ${geocodeUrl}`);
   // Only reachable at all if the Victoria candidate's coordinates were
   // actually used for the forecast call - confirms the preference, not
   // just the query string.
@@ -78,8 +80,8 @@ test('geocodeLocation: no candidate matches WEATHER_GEOCODE_REGION - falls back 
   store.setLocation(groupId, 'Somewhere Else');
 
   global.fetch = async (url) => {
-    if (url.includes('geocoding-api')) {
-      return jsonResponse({ results: [{ latitude: 1, longitude: 2, admin1: 'Queensland' }] }); // no Victoria candidate at all
+    if (url.includes('nominatim')) {
+      return jsonResponse([{ lat: '1', lon: '2', address: { state: 'Queensland' } }]); // no Victoria candidate at all
     }
     return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [1], temperature_2m_max: [20] } });
   };

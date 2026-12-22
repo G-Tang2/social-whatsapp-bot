@@ -7,9 +7,9 @@
 // Same scaffolding as test/autoNewlistScheduler.test.js - a fixed pool of
 // pre-registered group ids (ALLOWED_GROUPS has to be known before
 // store.js/lib/config.js are required), and TIMEZONE fixed to 'UTC'.
-// global.fetch is stubbed per test (real Open-Meteo calls would make this
-// suite flaky/slow and need network access) - restored after every test
-// so other suites requiring this module later aren't affected.
+// global.fetch is stubbed per test (real Nominatim/Open-Meteo calls would
+// make this suite flaky/slow and need network access) - restored after
+// every test so other suites requiring this module later aren't affected.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -24,7 +24,13 @@ process.env.ALLOWED_GROUPS = GROUP_IDS.join(',');
 process.env.TIMEZONE = 'UTC';
 
 const store = require('../store');
-const { updateWeatherForGroup, updateAllGroupsWeather, iconForWeatherCode, GEOCODE_FAILURE_RETRY_MS } = require('../lib/weather');
+const { updateWeatherForGroup, updateAllGroupsWeather, iconForWeatherCode, GEOCODE_FAILURE_RETRY_MS, resetGeocodeCacheForTests } = require('../lib/weather');
+
+// DEFAULT_WEATHER_LOCATION (lib/weather.js's fallback for an
+// unresolvable !location) is a single fixed cache key nearly every test
+// below ends up touching - reset before each test so one test caching it
+// as a failure (or a particular coordinate pair) can't leak into another.
+test.beforeEach(() => resetGeocodeCacheForTests());
 
 let groupIdx = 0;
 function freshGroupId() {
@@ -40,8 +46,8 @@ function jsonResponse(body, ok = true) {
   return { ok, json: async () => body };
 }
 // `handler(url)` returns the { ok, json } response for that URL - decide
-// which Open-Meteo endpoint it is by substring, same as a real caller
-// would just read the URL it built itself.
+// which endpoint it is (Nominatim geocoding vs. Open-Meteo forecast) by
+// substring, same as a real caller would just read the URL it built itself.
 function stubFetch(handler) {
   fetchImpl = handler;
   global.fetch = async (url) => fetchImpl(url);
@@ -77,8 +83,8 @@ test('updateWeatherForGroup: geocode + forecast both succeed - stores the icon a
   store.setLocation(groupId, 'EBC Springvale');
 
   stubFetch((url) => {
-    if (url.includes('geocoding-api')) {
-      return jsonResponse({ results: [{ latitude: -37.95, longitude: 145.15 }] });
+    if (url.includes('nominatim')) {
+      return jsonResponse([{ lat: '-37.95', lon: '145.15' }]);
     }
     return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [2], temperature_2m_max: [23.6] } });
   });
@@ -92,16 +98,44 @@ test('updateWeatherForGroup: geocode + forecast both succeed - stores the icon a
   });
 });
 
-test('updateWeatherForGroup: geocoding finds nothing for the location - clears weather rather than guessing', async () => {
+test('updateWeatherForGroup: geocoding finds nothing for the location, including the DEFAULT_WEATHER_LOCATION fallback - clears weather rather than guessing', async () => {
   const groupId = freshGroupId();
   store.setDate(groupId, '2026-08-20');
   store.setLocation(groupId, 'somewhere made up');
   store.setWeather(groupId, { date: '2026-08-13', location: 'somewhere made up', icon: '☀️', tempC: 30 }); // a stale reading from a previous cycle
 
-  stubFetch(() => jsonResponse({ results: [] }));
+  stubFetch(() => jsonResponse([])); // every geocode call fails, fallback included
 
   await updateWeatherForGroup(groupId);
   assert.equal(store.getCurrentEvent(groupId).weather, null);
+});
+
+// Real request: an abbreviated/locally-known venue name (e.g. "EBC
+// Springvale") that Nominatim can't geocode at all shouldn't leave the
+// weather line blank - fall back to DEFAULT_WEATHER_LOCATION's
+// coordinates instead (see lib/weather.js's own comment on that
+// constant for why asking Gemini to guess the real address isn't a safe
+// substitute here).
+test('updateWeatherForGroup: the location itself can\'t be geocoded, but DEFAULT_WEATHER_LOCATION can - still resolves weather, stamped with the real location text', async () => {
+  const groupId = freshGroupId();
+  store.setDate(groupId, '2026-08-20');
+  store.setLocation(groupId, 'EBC Springvale');
+
+  stubFetch((url) => {
+    if (url.includes('nominatim')) {
+      if (url.includes(encodeURIComponent('EBC Springvale'))) return jsonResponse([]); // the real location: unresolvable
+      return jsonResponse([{ lat: '-37.97', lon: '145.18' }]); // the fallback: resolves fine
+    }
+    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [28] } });
+  });
+
+  await updateWeatherForGroup(groupId);
+  assert.deepEqual(store.getCurrentEvent(groupId).weather, {
+    date: '2026-08-20',
+    location: 'EBC Springvale',
+    icon: '☀️',
+    tempC: 28,
+  });
 });
 
 test('updateWeatherForGroup: the date is past Open-Meteo\'s forecast horizon (no matching entry in daily.time) - clears weather', async () => {
@@ -110,7 +144,7 @@ test('updateWeatherForGroup: the date is past Open-Meteo\'s forecast horizon (no
   store.setLocation(groupId, 'EBC Springvale');
 
   stubFetch((url) => {
-    if (url.includes('geocoding-api')) return jsonResponse({ results: [{ latitude: -37.95, longitude: 145.15 }] });
+    if (url.includes('nominatim')) return jsonResponse([{ lat: '-37.95', lon: '145.15' }]);
     return jsonResponse({ daily: { time: [], weathercode: [], temperature_2m_max: [] } }); // nothing that far out yet
   });
 
@@ -140,16 +174,26 @@ test('a failed geocode is retried after GEOCODE_FAILURE_RETRY_MS, but NOT before
 
   let geocodeCalls = 0;
   stubFetch((url) => {
-    if (url.includes('geocoding-api')) {
-      geocodeCalls += 1;
-      return jsonResponse({ results: [] }); // always fails
+    if (url.includes('nominatim')) {
+      // Only count/fail the PRIMARY location's own geocode calls - the
+      // DEFAULT_WEATHER_LOCATION fallback (see lib/weather.js) always
+      // succeeds here, so it doesn't interfere with this test's own
+      // retry-count assertions below.
+      if (url.includes(encodeURIComponent('retry test location'))) {
+        geocodeCalls += 1;
+        return jsonResponse([]); // always fails
+      }
+      return jsonResponse([{ lat: '-37.95', lon: '145.15' }]);
     }
     return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [20] } });
   });
 
   await updateWeatherForGroup(groupId);
   assert.equal(geocodeCalls, 1);
-  assert.equal(store.getCurrentEvent(groupId).weather, null);
+  // Still resolved overall, via the DEFAULT_WEATHER_LOCATION fallback -
+  // this test only cares that the PRIMARY location's own failure is
+  // retried on schedule, not that the whole lookup stays failed.
+  assert.equal(store.getCurrentEvent(groupId).weather.location, 'retry test location');
 
   await updateWeatherForGroup(groupId); // immediately again - should use the cached failure
   assert.equal(geocodeCalls, 1);
@@ -173,8 +217,8 @@ test('updateAllGroupsWeather: one group throwing is logged and skipped, the rest
   store.setLocation(groupB, 'EBC Springvale');
 
   stubFetch((url) => {
-    if (url.includes('name=throws')) throw new Error('boom');
-    if (url.includes('geocoding-api')) return jsonResponse({ results: [{ latitude: -37.95, longitude: 145.15 }] });
+    if (url.includes('q=throws')) throw new Error('boom');
+    if (url.includes('nominatim')) return jsonResponse([{ lat: '-37.95', lon: '145.15' }]);
     return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [30] } });
   });
 
