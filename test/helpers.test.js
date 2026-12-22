@@ -408,6 +408,31 @@ test('formatEventHeader includes only the fields that are set', () => {
   assert.equal(full, '20th Aug Thu\nEBC\nCourts 13-18 (6)\n8PM start');
 });
 
+// --- lib/weather.js's daily forecast reading (icon + temperature only),
+// shown right under !location/!time - but only while it's still FOR the
+// list's current date/location (see store.js's emptyGroupState() doc
+// comment on `weather`). ---
+
+test('formatEventHeader shows the weather icon+temperature when the stored reading still matches the current date/location', () => {
+  const event = {
+    date: '2026-08-20',
+    location: 'EBC',
+    weather: { date: '2026-08-20', location: 'EBC', icon: '⛅', tempC: 24 },
+  };
+  assert.equal(formatEventHeader(event), '20th Aug Thu\nEBC\n⛅ 24°C');
+});
+
+test('formatEventHeader omits the weather line entirely once it no longer matches (date changed, location changed, or none stored at all)', () => {
+  const stale = { date: '2026-08-27', location: 'EBC', weather: { date: '2026-08-20', location: 'EBC', icon: '⛅', tempC: 24 } };
+  assert.equal(formatEventHeader(stale), '27th Aug Thu\nEBC');
+
+  const movedVenue = { date: '2026-08-20', location: 'Noble Park', weather: { date: '2026-08-20', location: 'EBC', icon: '⛅', tempC: 24 } };
+  assert.equal(formatEventHeader(movedVenue), '20th Aug Thu\nNoble Park');
+
+  const none = { date: '2026-08-20', location: 'EBC', weather: null };
+  assert.equal(formatEventHeader(none), '20th Aug Thu\nEBC');
+});
+
 test('formatCount shows just the count, or count/limit when a limit is set', () => {
   assert.equal(formatCount(5, null), '(5)');
   assert.equal(formatCount(5, 20), '(5/20)');

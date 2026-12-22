@@ -276,6 +276,7 @@ const { checkVacancyReminders } = require('./lib/vacancyReminder');
 const { checkAutoNewlist } = require('./lib/autoNewlistScheduler');
 const { checkCancelledSocialResume } = require('./lib/cancelledSocialResumeScheduler');
 const { checkAllGroupsInactivity, msUntilNextDailyTime, INACTIVITY_CHECK_HOUR } = require('./lib/inactivityCheck');
+const { updateAllGroupsWeather, WEATHER_UPDATE_HOUR } = require('./lib/weather');
 const { interpretMessage, formatTodayForPrompt, formatRegularPlayersForPrompt } = require('./lib/geminiCommand');
 const spam = require('./spam');
 const welcome = require('./welcome');
@@ -2471,6 +2472,22 @@ function scheduleDailyInactivityCheck(delayMs) {
   if (typeof timer.unref === 'function') timer.unref();
 }
 scheduleDailyInactivityCheck(msUntilNextDailyTime(new Date(), INACTIVITY_CHECK_HOUR, TIMEZONE));
+
+// Same "fixed wall-clock time, reschedules itself" pattern as
+// scheduleDailyInactivityCheck above, but with no `currentSock` gating -
+// see lib/weather.js's own doc comment for why: this never sends a
+// WhatsApp message at all, only writes the latest forecast into
+// store.js, so it has nothing to wait on a live connection for. The
+// result shows up next time the list happens to get posted/reposted for
+// some other reason, not as its own announcement.
+function scheduleDailyWeatherUpdate(delayMs) {
+  const timer = setTimeout(() => {
+    updateAllGroupsWeather();
+    scheduleDailyWeatherUpdate(msUntilNextDailyTime(new Date(), WEATHER_UPDATE_HOUR, TIMEZONE));
+  }, delayMs);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+scheduleDailyWeatherUpdate(msUntilNextDailyTime(new Date(), WEATHER_UPDATE_HOUR, TIMEZONE));
 
 start().catch((err) => {
   console.error('[bot] Fatal error on startup:', err);

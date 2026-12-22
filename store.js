@@ -371,6 +371,18 @@ function emptyGroupState() {
       // to false whenever a fresh cycle starts via newList() below). See
       // markAutoNewlistCreated below.
       autoNewlistCreated: false,
+      // { date, location, icon, tempC } for lib/weather.js's daily 4pm
+      // forecast refresh, shown in formatList()'s header as e.g. "⛅ 24°C"
+      // right under !location/!time - or null if there's no usable
+      // forecast right now (never geocoded, or no data yet for this
+      // date). `date`/`location` here are a stamp of what this reading was
+      // FOR, not the list's own current values - formatEventHeader() only
+      // actually displays it when both still match `date`/`location`
+      // above, so a stale reading from before an admin changed !location
+      // or !date mid-cycle is automatically hidden again the moment
+      // either one moves, without lib/weather.js having to notice the
+      // change itself (its own refresh is daily, not reactive).
+      weather: null,
     },
     history: [],
     // A saved roster of "regular players" for the group - see
@@ -556,6 +568,10 @@ function migrateIfNeeded(data) {
       }
       if (data[groupId].current.cancelled === undefined) {
         data[groupId].current.cancelled = false;
+        migrated = true;
+      }
+      if (data[groupId].current.weather === undefined) {
+        data[groupId].current.weather = null;
         migrated = true;
       }
     }
@@ -2086,6 +2102,24 @@ function markCancelledResumeCreated(groupId) {
   writeAll(all);
 }
 
+// Records lib/weather.js's daily forecast reading for THIS list -
+// `weather` is `{ date, location, icon, tempC }`, see emptyGroupState()'s
+// own doc comment on this field for why `date`/`location` are stamped
+// into it rather than assumed to still match the list's current ones.
+function setWeather(groupId, weather) {
+  const all = readAll();
+  if (!all[groupId]) all[groupId] = emptyGroupState();
+  all[groupId].current.weather = weather;
+  writeAll(all);
+}
+
+// No usable forecast right now - see lib/weather.js's own doc comment for
+// the two reasons this gets called (an ungeocodable !location, or no
+// data yet for this date) instead of setWeather() above.
+function clearWeather(groupId) {
+  setWeather(groupId, null);
+}
+
 // Wipes the current duePayments list in place - forgives everyone still
 // owing money, without touching entries/waitlist or any other list state.
 // The inverse of clearList()'s guarantee: that one deliberately leaves
@@ -2431,6 +2465,13 @@ function newList(groupId, date, details = {}) {
     cancelled: false,
     cancelledWeeks: 0,
     cancelledResumeCreated: false,
+    // A fresh cycle's date/location may not match whatever the last
+    // reading was stamped for anyway (see emptyGroupState()'s own
+    // comment on this field), but reset outright regardless - a brand
+    // new list deserves a brand new forecast once lib/weather.js's next
+    // daily refresh runs, not a leftover reading from the cycle that just
+    // ended.
+    weather: null,
   };
 
   writeAll(all);
@@ -2485,6 +2526,8 @@ module.exports = {
   clearList,
   cancelSocial,
   setCancelledWeeks,
+  setWeather,
+  clearWeather,
   clearDuePayments,
   markPaid,
   newList,

@@ -281,6 +281,31 @@ test('newList() resets `cancelled`/`cancelledWeeks` back to false/0, even when t
   assert.equal(event.cancelledWeeks, 0);
 });
 
+test('setWeather/clearWeather: a brand new group starts with no weather, setWeather stores the reading, clearWeather resets to null', () => {
+  const groupId = freshGroupId();
+  store.setDate(groupId, '2026-08-20');
+  store.setLocation(groupId, 'EBC');
+  assert.equal(store.getCurrentEvent(groupId).weather, null);
+
+  const reading = { date: '2026-08-20', location: 'EBC', icon: '⛅', tempC: 24 };
+  store.setWeather(groupId, reading);
+  assert.deepEqual(store.getCurrentEvent(groupId).weather, reading);
+
+  store.clearWeather(groupId);
+  assert.equal(store.getCurrentEvent(groupId).weather, null);
+});
+
+test('newList() resets `weather` back to null for the fresh cycle, even when the outgoing cycle had a reading', () => {
+  const groupId = freshGroupId();
+  store.setDate(groupId, '2026-08-20');
+  store.setLocation(groupId, 'EBC');
+  store.setWeather(groupId, { date: '2026-08-20', location: 'EBC', icon: '☀️', tempC: 28 });
+  assert.notEqual(store.getCurrentEvent(groupId).weather, null);
+
+  store.newList(groupId, '2026-08-27', {});
+  assert.equal(store.getCurrentEvent(groupId).weather, null);
+});
+
 test('markPaid removes someone from duePayments', () => {
   const groupId = freshGroupId();
   store.addEntry(groupId, 'Grace', 'a@s.whatsapp.net', false);
