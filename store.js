@@ -371,12 +371,15 @@ function emptyGroupState() {
       // to false whenever a fresh cycle starts via newList() below). See
       // markAutoNewlistCreated below.
       autoNewlistCreated: false,
-      // { date, location, icon, tempC } for lib/weather.js's daily 4pm
-      // forecast refresh, shown in formatList()'s header as e.g. "⛅ 24°C"
-      // right under !location/!time - or null if there's no usable
-      // forecast right now (never geocoded, or no data yet for this
-      // date). `date`/`location` here are a stamp of what this reading was
-      // FOR, not the list's own current values - formatEventHeader() only
+      // { date, location, icon, tempC } OR { date, location, icon,
+      // tempMinC, tempMaxC } for lib/weather.js's daily 4pm forecast
+      // refresh, shown in formatList()'s header as e.g. "⛅ 24°C" (a
+      // specific start-time reading, when !time parses to one) or
+      // "⛅ 18°C - 31°C" (the day's min/max range, when it doesn't) right
+      // under !location/!time - or null if there's no usable forecast
+      // right now (never geocoded, or no data yet for this date).
+      // `date`/`location` here are a stamp of what this reading was FOR,
+      // not the list's own current values - formatEventHeader() only
       // actually displays it when both still match `date`/`location`
       // above, so a stale reading from before an admin changed !location
       // or !date mid-cycle is automatically hidden again the moment
@@ -2103,9 +2106,10 @@ function markCancelledResumeCreated(groupId) {
 }
 
 // Records lib/weather.js's daily forecast reading for THIS list -
-// `weather` is `{ date, location, icon, tempC }`, see emptyGroupState()'s
-// own doc comment on this field for why `date`/`location` are stamped
-// into it rather than assumed to still match the list's current ones.
+// `weather` is `{ date, location, icon, tempC }` or `{ date, location,
+// icon, tempMinC, tempMaxC }`, see emptyGroupState()'s own doc comment on
+// this field for why `date`/`location` are stamped into it rather than
+// assumed to still match the list's current ones.
 function setWeather(groupId, weather) {
   const all = readAll();
   if (!all[groupId]) all[groupId] = emptyGroupState();

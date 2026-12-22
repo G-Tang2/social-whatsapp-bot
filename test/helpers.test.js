@@ -422,6 +422,15 @@ test('formatEventHeader shows the weather icon+temperature when the stored readi
   assert.equal(formatEventHeader(event), '20th Aug Thu\nEBC\n⛅ 24°C');
 });
 
+test('formatEventHeader shows the min/max temperature range instead, when the stored reading has no specific-time tempC', () => {
+  const event = {
+    date: '2026-08-20',
+    location: 'EBC',
+    weather: { date: '2026-08-20', location: 'EBC', icon: '⛅', tempMinC: 18, tempMaxC: 24 },
+  };
+  assert.equal(formatEventHeader(event), '20th Aug Thu\nEBC\n⛅ 18°C - 24°C');
+});
+
 test('formatEventHeader omits the weather line entirely once it no longer matches (date changed, location changed, or none stored at all)', () => {
   const stale = { date: '2026-08-27', location: 'EBC', weather: { date: '2026-08-20', location: 'EBC', icon: '⛅', tempC: 24 } };
   assert.equal(formatEventHeader(stale), '27th Aug Thu\nEBC');

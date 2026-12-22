@@ -1,7 +1,8 @@
 // test/weather.test.js
-// Coverage for lib/weather.js: the daily 4pm forecast refresh (icon +
-// temperature only) for each configured group's current list - see
-// index.js for the actual daily setTimeout chain that drives
+// Coverage for lib/weather.js: the daily 4pm forecast refresh (a specific
+// start-time reading when !time parses to one, otherwise the day's
+// min/max range) for each configured group's current list - see index.js
+// for the actual daily setTimeout chain that drives
 // updateAllGroupsWeather() in real use.
 //
 // Same scaffolding as test/autoNewlistScheduler.test.js - a fixed pool of
@@ -18,7 +19,7 @@ const os = require('os');
 const path = require('path');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wlb-weather-test-'));
-const GROUP_IDS = Array.from({ length: 10 }, (_, i) => `weather-test-${i + 1}@g.us`);
+const GROUP_IDS = Array.from({ length: 16 }, (_, i) => `weather-test-${i + 1}@g.us`);
 process.env.DATA_DIR = tmpDir;
 process.env.ALLOWED_GROUPS = GROUP_IDS.join(',');
 process.env.TIMEZONE = 'UTC';
@@ -77,7 +78,7 @@ test('updateWeatherForGroup: no date/location set at all - clears weather withou
   assert.equal(called, false);
 });
 
-test('updateWeatherForGroup: geocode + forecast both succeed - stores the icon and ROUNDED temperature, stamped with this date/location', async () => {
+test('updateWeatherForGroup: no !time set - falls back to the daily min/max range, both ROUNDED, stamped with this date/location', async () => {
   const groupId = freshGroupId();
   store.setDate(groupId, '2026-08-20');
   store.setLocation(groupId, 'EBC Springvale');
@@ -86,7 +87,7 @@ test('updateWeatherForGroup: geocode + forecast both succeed - stores the icon a
     if (url.includes('nominatim')) {
       return jsonResponse([{ lat: '-37.95', lon: '145.15' }]);
     }
-    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [2], temperature_2m_max: [23.6] } });
+    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [2], temperature_2m_max: [23.6], temperature_2m_min: [18.2] } });
   });
 
   await updateWeatherForGroup(groupId);
@@ -94,7 +95,79 @@ test('updateWeatherForGroup: geocode + forecast both succeed - stores the icon a
     date: '2026-08-20',
     location: 'EBC Springvale',
     icon: '⛅',
-    tempC: 24,
+    tempMinC: 18,
+    tempMaxC: 24,
+  });
+});
+
+test('updateWeatherForGroup: a parseable !time start - shows that specific hour\'s reading (ROUNDED) instead of the daily range', async () => {
+  const groupId = freshGroupId();
+  store.setDate(groupId, '2026-08-20');
+  store.setLocation(groupId, 'EBC Springvale');
+  store.setTime(groupId, '8PM start');
+
+  stubFetch((url) => {
+    if (url.includes('nominatim')) return jsonResponse([{ lat: '-37.95', lon: '145.15' }]);
+    return jsonResponse({
+      daily: { time: ['2026-08-20'], weathercode: [3], temperature_2m_max: [23.6], temperature_2m_min: [18.2] },
+      hourly: { time: ['2026-08-20T20:00'], weathercode: [63], temperature_2m: [17.6] },
+    });
+  });
+
+  await updateWeatherForGroup(groupId);
+  assert.deepEqual(store.getCurrentEvent(groupId).weather, {
+    date: '2026-08-20',
+    location: 'EBC Springvale',
+    icon: '🌧️',
+    tempC: 18,
+  });
+});
+
+test('updateWeatherForGroup: !time parses but that exact hour isn\'t in the hourly series - falls back to the daily min/max range', async () => {
+  const groupId = freshGroupId();
+  store.setDate(groupId, '2026-08-20');
+  store.setLocation(groupId, 'EBC Springvale');
+  store.setTime(groupId, '8PM start');
+
+  stubFetch((url) => {
+    if (url.includes('nominatim')) return jsonResponse([{ lat: '-37.95', lon: '145.15' }]);
+    return jsonResponse({
+      daily: { time: ['2026-08-20'], weathercode: [1], temperature_2m_max: [25], temperature_2m_min: [15] },
+      hourly: { time: ['2026-08-20T09:00'], weathercode: [0], temperature_2m: [10] }, // no 20:00 entry
+    });
+  });
+
+  await updateWeatherForGroup(groupId);
+  assert.deepEqual(store.getCurrentEvent(groupId).weather, {
+    date: '2026-08-20',
+    location: 'EBC Springvale',
+    icon: '🌤️',
+    tempMinC: 15,
+    tempMaxC: 25,
+  });
+});
+
+test('updateWeatherForGroup: !time set but not a parseable clock time (e.g. "TBC") - falls back to the daily min/max range', async () => {
+  const groupId = freshGroupId();
+  store.setDate(groupId, '2026-08-20');
+  store.setLocation(groupId, 'EBC Springvale');
+  store.setTime(groupId, 'TBC');
+
+  stubFetch((url) => {
+    if (url.includes('nominatim')) return jsonResponse([{ lat: '-37.95', lon: '145.15' }]);
+    return jsonResponse({
+      daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [22], temperature_2m_min: [12] },
+      hourly: { time: ['2026-08-20T20:00'], weathercode: [63], temperature_2m: [17] },
+    });
+  });
+
+  await updateWeatherForGroup(groupId);
+  assert.deepEqual(store.getCurrentEvent(groupId).weather, {
+    date: '2026-08-20',
+    location: 'EBC Springvale',
+    icon: '☀️',
+    tempMinC: 12,
+    tempMaxC: 22,
   });
 });
 
@@ -126,7 +199,7 @@ test('updateWeatherForGroup: the location itself can\'t be geocoded, but DEFAULT
       if (url.includes(encodeURIComponent('EBC Springvale'))) return jsonResponse([]); // the real location: unresolvable
       return jsonResponse([{ lat: '-37.97', lon: '145.18' }]); // the fallback: resolves fine
     }
-    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [28] } });
+    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [28], temperature_2m_min: [20] } });
   });
 
   await updateWeatherForGroup(groupId);
@@ -134,7 +207,8 @@ test('updateWeatherForGroup: the location itself can\'t be geocoded, but DEFAULT
     date: '2026-08-20',
     location: 'EBC Springvale',
     icon: '☀️',
-    tempC: 28,
+    tempMinC: 20,
+    tempMaxC: 28,
   });
 });
 
@@ -185,7 +259,7 @@ test('a failed geocode is retried after GEOCODE_FAILURE_RETRY_MS, but NOT before
       }
       return jsonResponse([{ lat: '-37.95', lon: '145.15' }]);
     }
-    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [20] } });
+    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [20], temperature_2m_min: [10] } });
   });
 
   await updateWeatherForGroup(groupId);
@@ -219,7 +293,7 @@ test('updateAllGroupsWeather: one group throwing is logged and skipped, the rest
   stubFetch((url) => {
     if (url.includes('q=throws')) throw new Error('boom');
     if (url.includes('nominatim')) return jsonResponse([{ lat: '-37.95', lon: '145.15' }]);
-    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [30] } });
+    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [30], temperature_2m_min: [15] } });
   });
 
   await assert.doesNotReject(updateAllGroupsWeather());

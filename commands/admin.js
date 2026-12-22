@@ -93,10 +93,9 @@ const {
 // Shared by !newlist/!date/!location/!time - date/location/time are the
 // three fields lib/weather.js's forecast actually depends on (see
 // store.js's emptyGroupState() doc comment on `weather` for the date/
-// location match check; !time doesn't currently change what's fetched at
-// all, since the forecast is daily, not hourly, but it's harmless to
-// refresh anyway and keeps all three admin commands consistent rather
-// than only two of them staying fresh immediately). Fetches right away
+// location match check; !time also matters now - it decides whether the
+// forecast shows a specific start-time reading or the day's min/max
+// range, see lib/weather.js's own doc comment). Fetches right away
 // rather than leaving the group's weather line stale/null until lib/
 // weather.js's next scheduled 4pm refresh - caught rather than awaited-
 // and-left-to-throw, since a slow/failed Open-Meteo call should never be

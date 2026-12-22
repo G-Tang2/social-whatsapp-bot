@@ -61,7 +61,7 @@ test('geocodeLocation: both knobs set - sends countrycodes in the query, and pre
         { lat: '-37.95', lon: '145.15', address: { state: 'Victoria' } },
       ]);
     }
-    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [25] } });
+    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [25], temperature_2m_min: [15] } });
   };
 
   await updateWeatherForGroup(groupId);
@@ -70,8 +70,8 @@ test('geocodeLocation: both knobs set - sends countrycodes in the query, and pre
   assert.ok(geocodeUrl.includes('limit=10'), `expected limit=10 (more candidates to filter) once a region is configured, got: ${geocodeUrl}`);
   // Only reachable at all if the Victoria candidate's coordinates were
   // actually used for the forecast call - confirms the preference, not
-  // just the query string.
-  assert.equal(store.getCurrentEvent(groupId).weather.tempC, 25);
+  // just the query string. No !time is set, so this is the daily range.
+  assert.equal(store.getCurrentEvent(groupId).weather.tempMaxC, 25);
 });
 
 test('geocodeLocation: no candidate matches WEATHER_GEOCODE_REGION - falls back to the top-ranked result rather than finding nothing', async () => {
@@ -83,9 +83,9 @@ test('geocodeLocation: no candidate matches WEATHER_GEOCODE_REGION - falls back 
     if (url.includes('nominatim')) {
       return jsonResponse([{ lat: '1', lon: '2', address: { state: 'Queensland' } }]); // no Victoria candidate at all
     }
-    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [1], temperature_2m_max: [20] } });
+    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [1], temperature_2m_max: [20], temperature_2m_min: [10] } });
   };
 
   await updateWeatherForGroup(groupId);
-  assert.equal(store.getCurrentEvent(groupId).weather.tempC, 20); // still resolved, via the fallback
+  assert.equal(store.getCurrentEvent(groupId).weather.tempMaxC, 20); // still resolved, via the fallback
 });

@@ -1823,8 +1823,10 @@ test('handleNewlist: fetches this fresh cycle\'s weather immediately rather than
     // Echoes back whatever date was actually requested, since the real
     // resolved date (parseTypedDate's "next upcoming occurrence of DD/MM")
     // depends on today's own date, not something worth duplicating here.
+    // No !time is given below, so this always falls back to the daily
+    // min/max range rather than a specific-hour reading.
     const requestedDate = new URL(url).searchParams.get('start_date');
-    return { ok: true, json: async () => ({ daily: { time: [requestedDate], weathercode: [0], temperature_2m_max: [25] } }) };
+    return { ok: true, json: async () => ({ daily: { time: [requestedDate], weathercode: [0], temperature_2m_max: [25], temperature_2m_min: [18] } }) };
   };
   try {
     const { ctx } = makeCtx({ sock, groupId, senderId: 'admin@s.whatsapp.net', argText: `20/08 ${location}` });
@@ -1833,7 +1835,7 @@ test('handleNewlist: fetches this fresh cycle\'s weather immediately rather than
     global.fetch = realFetch;
   }
   const event = store.getCurrentEvent(groupId);
-  assert.deepEqual(event.weather, { date: event.date, location, icon: '☀️', tempC: 25 });
+  assert.deepEqual(event.weather, { date: event.date, location, icon: '☀️', tempMinC: 18, tempMaxC: 25 });
 });
 
 // Integration check that the actual wiring (not just lib/paymentReminder.js
@@ -3082,11 +3084,14 @@ test('handleDate: rejects non-admins and invalid dates, and does not touch anyth
 // comment on `weather`) - changing any of them should refresh the
 // forecast immediately rather than leaving the group's weather line
 // stale/null until the next scheduled 4pm refresh (same reasoning as
-// !newlist's own immediate fetch, further above).
+// !newlist's own immediate fetch, further above). Neither of these two
+// groups has a !time set, so both fall back to the daily min/max range
+// (see lib/weather.js's own doc comment) - handleTime's own case is
+// tested separately below, since setting a parseable !time switches to a
+// specific-hour reading instead.
 for (const [cmdName, argText, locationOverride] of [
   ['handleDate', '27/08', 'Weather Force-Update Test Venue (date)'],
   ['handleLocation', 'Weather Force-Update Test Venue (location)', null],
-  ['handleTime', '9PM start', 'Weather Force-Update Test Venue (time)'],
 ]) {
   test(`${cmdName}: fetches the weather forecast immediately on a successful change`, async () => {
     const groupId = freshGroupId();
@@ -3103,7 +3108,7 @@ for (const [cmdName, argText, locationOverride] of [
         return { ok: true, json: async () => [{ lat: '-37.95', lon: '145.15' }] };
       }
       const requestedDate = new URL(url).searchParams.get('start_date');
-      return { ok: true, json: async () => ({ daily: { time: [requestedDate], weathercode: [0], temperature_2m_max: [25] } }) };
+      return { ok: true, json: async () => ({ daily: { time: [requestedDate], weathercode: [0], temperature_2m_max: [25], temperature_2m_min: [18] } }) };
     };
     try {
       const { ctx } = makeCtx({ sock, groupId, senderId: 'admin@s.whatsapp.net', argText });
@@ -3114,9 +3119,48 @@ for (const [cmdName, argText, locationOverride] of [
 
     assert.equal(geocodeCalls, 1, 'expected exactly one fresh geocode call');
     const event = store.getCurrentEvent(groupId);
-    assert.deepEqual(event.weather, { date: event.date, location: expectedLocation, icon: '☀️', tempC: 25 });
+    assert.deepEqual(event.weather, { date: event.date, location: expectedLocation, icon: '☀️', tempMinC: 18, tempMaxC: 25 });
   });
 }
+
+// Real request: a parseable !time (e.g. "9PM start" -> 21:00) switches the
+// forecast to that specific hour's reading instead of the day's min/max
+// range - see lib/weather.js's hourlyReadingAt().
+test('handleTime: fetches the weather forecast immediately on a successful change, at the new start time specifically', async () => {
+  const groupId = freshGroupId();
+  const sock = createFakeSock({ admins: ['admin@s.whatsapp.net'] });
+  store.setDate(groupId, '2026-08-20');
+  const location = 'Weather Force-Update Test Venue (time)';
+  store.setLocation(groupId, location);
+
+  const realFetch = global.fetch;
+  let geocodeCalls = 0;
+  global.fetch = async (url) => {
+    if (url.includes('nominatim')) {
+      geocodeCalls += 1;
+      return { ok: true, json: async () => [{ lat: '-37.95', lon: '145.15' }] };
+    }
+    const requestedDate = new URL(url).searchParams.get('start_date');
+    return {
+      ok: true,
+      json: async () => ({
+        daily: { time: [requestedDate], weathercode: [3], temperature_2m_max: [25], temperature_2m_min: [18] },
+        hourly: { time: [`${requestedDate}T21:00`], weathercode: [63], temperature_2m: [19] },
+      }),
+    };
+  };
+  try {
+    const { ctx } = makeCtx({ sock, groupId, senderId: 'admin@s.whatsapp.net', argText: '9PM start' });
+    await adminCommands.handleTime(ctx);
+  } finally {
+    global.fetch = realFetch;
+  }
+
+  assert.equal(geocodeCalls, 1, 'expected exactly one fresh geocode call');
+  const event = store.getCurrentEvent(groupId);
+  // The 9pm-specific reading (🌧️ 19°C), not the day's ☁️/min-max.
+  assert.deepEqual(event.weather, { date: event.date, location, icon: '🌧️', tempC: 19 });
+});
 
 // Real request: don't just dead-end a non-admin's paste - invite them to
 // reply with what they actually want, which messageMentionsBot() (index.js)
