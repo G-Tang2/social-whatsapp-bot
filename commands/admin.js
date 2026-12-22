@@ -68,6 +68,7 @@ const { checkEntry } = require('../moderation');
 const ai = require('../ai');
 const { parseListSections, parseHeaderFields } = require('../lib/listParser');
 const { checkPaymentReminders } = require('../lib/paymentReminder');
+const { updateWeatherForGroup } = require('../lib/weather');
 const {
   COMMAND_PREFIX,
   MAX_LABEL_LENGTH,
@@ -330,6 +331,19 @@ async function handleNewlist(ctx) {
   // No separate confirmation message on success - you were authorized,
   // so the action just happens, and the posted list below is the proof.
   newList(groupId, resolvedDate, details);
+
+  // Fetch this fresh cycle's forecast right away rather than leaving it
+  // null until lib/weather.js's next scheduled 4pm refresh - a brand new
+  // list posted below is the first thing people actually see, so it
+  // shouldn't have to wait up to a day just for the weather line. Caught
+  // rather than awaited-and-left-to-throw: a slow/failed Open-Meteo call
+  // should never be the reason !newlist itself fails or stalls longer
+  // than necessary.
+  try {
+    await updateWeatherForGroup(groupId);
+  } catch (err) {
+    console.error(`[newlist] Failed to fetch weather for ${groupId}:`, err.message);
+  }
 
   // Optional "with <names>" clause immediately pre-populates the brand
   // new list, so e.g. "!newlist 20/08 EBC | 13-18 | 8PM start with Alice,

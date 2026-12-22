@@ -2487,6 +2487,11 @@ function scheduleDailyWeatherUpdate(delayMs) {
   }, delayMs);
   if (typeof timer.unref === 'function') timer.unref();
 }
+// Also force one immediately on every process start (e.g. after a
+// `git pull` + restart), rather than leaving every group's weather line
+// stale/empty until the next scheduled 4pm run - same reasoning as
+// !newlist's own immediate fetch (commands/admin.js's handleNewlist).
+updateAllGroupsWeather();
 scheduleDailyWeatherUpdate(msUntilNextDailyTime(new Date(), WEATHER_UPDATE_HOUR, TIMEZONE));
 
 start().catch((err) => {

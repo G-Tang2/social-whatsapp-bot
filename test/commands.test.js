@@ -21,6 +21,13 @@ process.env.GEMINI_API_KEY = 'test-key-not-real';
 
 const store = require('../store');
 const { COMMAND_PREFIX } = require('../lib/config');
+// handleNewlist now also fires lib/weather.js's updateWeatherForGroup()
+// inline (see commands/admin.js) - stubbed to a quick "no data" response
+// so the many !newlist tests below never make a real network call to
+// Open-Meteo. The one test that actually exercises the integration
+// (further below) overrides this with real-looking data for its own
+// duration and restores it after.
+global.fetch = async () => ({ ok: true, json: async () => ({}) });
 const spam = require('../spam');
 const welcome = require('../welcome');
 const ai = require('../ai');
@@ -1792,6 +1799,41 @@ test('handleNewlist: rejects an invalid date, accepts a valid one and applies de
   assert.equal(event.location, 'EBC');
   assert.equal(event.courtCount, 6);
   assert.equal(event.time, '8PM start');
+});
+
+// Real request: a brand new list shouldn't have to wait for
+// lib/weather.js's next scheduled 4pm refresh just to show its weather
+// line - !newlist fetches it immediately so the FIRST posted list
+// already has it (see commands/admin.js's handleNewlist).
+test('handleNewlist: fetches this fresh cycle\'s weather immediately rather than leaving it null until the next scheduled refresh', async () => {
+  const groupId = freshGroupId();
+  const sock = createFakeSock({ admins: ['admin@s.whatsapp.net'] });
+  // A location unique to THIS test, never used by any other !newlist test
+  // in this file - lib/weather.js's geocode cache is a module-level
+  // singleton shared across every test in this process, so reusing a
+  // common location like "EBC" (already geocoded - and cached as null -
+  // by other tests under the file's default no-op fetch stub above)
+  // would make this test's own fetch override never actually get called.
+  const location = 'Weather Integration Test Venue';
+  const realFetch = global.fetch;
+  global.fetch = async (url) => {
+    if (url.includes('geocoding-api')) {
+      return { ok: true, json: async () => ({ results: [{ latitude: -37.95, longitude: 145.15 }] }) };
+    }
+    // Echoes back whatever date was actually requested, since the real
+    // resolved date (parseTypedDate's "next upcoming occurrence of DD/MM")
+    // depends on today's own date, not something worth duplicating here.
+    const requestedDate = new URL(url).searchParams.get('start_date');
+    return { ok: true, json: async () => ({ daily: { time: [requestedDate], weathercode: [0], temperature_2m_max: [25] } }) };
+  };
+  try {
+    const { ctx } = makeCtx({ sock, groupId, senderId: 'admin@s.whatsapp.net', argText: `20/08 ${location}` });
+    await adminCommands.handleNewlist(ctx);
+  } finally {
+    global.fetch = realFetch;
+  }
+  const event = store.getCurrentEvent(groupId);
+  assert.deepEqual(event.weather, { date: event.date, location, icon: '☀️', tempC: 25 });
 });
 
 // Integration check that the actual wiring (not just lib/paymentReminder.js

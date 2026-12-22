@@ -24,7 +24,7 @@ process.env.ALLOWED_GROUPS = GROUP_IDS.join(',');
 process.env.TIMEZONE = 'UTC';
 
 const store = require('../store');
-const { updateWeatherForGroup, updateAllGroupsWeather, iconForWeatherCode } = require('../lib/weather');
+const { updateWeatherForGroup, updateAllGroupsWeather, iconForWeatherCode, GEOCODE_FAILURE_RETRY_MS } = require('../lib/weather');
 
 let groupIdx = 0;
 function freshGroupId() {
@@ -126,6 +126,42 @@ test('updateWeatherForGroup: a network/HTTP failure on either call is treated as
   stubFetch(() => jsonResponse({}, false)); // !ok on every call
   await assert.doesNotReject(updateWeatherForGroup(groupId));
   assert.equal(store.getCurrentEvent(groupId).weather, null);
+});
+
+// Real concern: with !newlist and the on-startup refresh now ALSO calling
+// updateWeatherForGroup() (not just the once-a-day 4pm sweep), a single
+// transient geocoding failure shouldn't poison every later attempt for a
+// perfectly valid location until a restart - see geocodeLocation's own
+// doc comment in lib/weather.js.
+test('a failed geocode is retried after GEOCODE_FAILURE_RETRY_MS, but NOT before it - unlike a successful one, which is never re-fetched at all', async () => {
+  const groupId = freshGroupId();
+  store.setDate(groupId, '2026-08-20');
+  store.setLocation(groupId, 'retry test location');
+
+  let geocodeCalls = 0;
+  stubFetch((url) => {
+    if (url.includes('geocoding-api')) {
+      geocodeCalls += 1;
+      return jsonResponse({ results: [] }); // always fails
+    }
+    return jsonResponse({ daily: { time: ['2026-08-20'], weathercode: [0], temperature_2m_max: [20] } });
+  });
+
+  await updateWeatherForGroup(groupId);
+  assert.equal(geocodeCalls, 1);
+  assert.equal(store.getCurrentEvent(groupId).weather, null);
+
+  await updateWeatherForGroup(groupId); // immediately again - should use the cached failure
+  assert.equal(geocodeCalls, 1);
+
+  const realDateNow = Date.now;
+  Date.now = () => realDateNow() + GEOCODE_FAILURE_RETRY_MS + 1000;
+  try {
+    await updateWeatherForGroup(groupId);
+  } finally {
+    Date.now = realDateNow;
+  }
+  assert.equal(geocodeCalls, 2); // the TTL passed, so it actually retried
 });
 
 test('updateAllGroupsWeather: one group throwing is logged and skipped, the rest still update', async () => {
