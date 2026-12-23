@@ -23,6 +23,12 @@ process.env.ALLOWED_GROUPS = GROUP_IDS.join(',');
 process.env.TIMEZONE = 'UTC';
 
 const store = require('../store');
+// lib/scheduledListAdvance.js's advanceToFreshList now also fires lib/
+// weather.js's forceWeatherUpdate() inline - stubbed to a quick "no data"
+// response so the tests below that actually advance a list (setting a
+// real !location) never make a real network call to Nominatim/
+// Open-Meteo. None of these tests care about the weather outcome itself.
+global.fetch = async () => ({ ok: true, json: async () => ({}) });
 const { AUTO_NEWLIST_DELAY_HOURS } = require('../lib/config');
 const { createFakeSock } = require('./helpers/mockBaileys');
 const { checkCancelledSocialResume } = require('../lib/cancelledSocialResumeScheduler');
@@ -97,6 +103,34 @@ test('starts a fresh, non-cancelled list one week out once past the assumed end 
   assert.ok(event.entries.some((e) => e.name === 'Alice'));
   assert.equal(sock.sentMessages.length, 1);
   assert.equal(sock.sentMessages[0].jid, groupId);
+});
+
+// Same real bug report as test/autoNewlistScheduler.test.js's own
+// coverage of this - an auto-resumed list (here, after !cancelsocial)
+// never got its weather refreshed immediately either, since both
+// schedulers share lib/scheduledListAdvance.js's advanceToFreshList().
+test('resuming from a cancellation also force-refreshes weather immediately', async () => {
+  const groupId = freshGroupId();
+  const location = 'Cancelled-Resume Weather Test Venue';
+  setUpCancelledList(groupId, { hoursAgo: AUTO_NEWLIST_DELAY_HOURS + 1, location, weeks: 1 });
+
+  const defaultFetch = global.fetch; // this file's own module-level no-op stub, see above
+  global.fetch = async (url) => {
+    if (url.includes('nominatim')) {
+      return { ok: true, json: async () => [{ lat: '-37.95', lon: '145.15' }] };
+    }
+    const requestedDate = new URL(url).searchParams.get('start_date');
+    return { ok: true, json: async () => ({ daily: { time: [requestedDate], weathercode: [0], temperature_2m_max: [25], temperature_2m_min: [15] } }) };
+  };
+  const sock = createFakeSock({});
+  try {
+    await checkCancelledSocialResume(sock);
+  } finally {
+    global.fetch = defaultFetch;
+  }
+
+  const event = store.getCurrentEvent(groupId);
+  assert.deepEqual(event.weather, { date: event.date, location, icon: '☀️', tempMinC: 15, tempMaxC: 25 });
 });
 
 // The real point of a multi-week cancellation: the resume only fires once

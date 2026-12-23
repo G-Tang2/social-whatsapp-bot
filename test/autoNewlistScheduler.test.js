@@ -22,6 +22,12 @@ process.env.ALLOWED_GROUPS = GROUP_IDS.join(',');
 process.env.TIMEZONE = 'UTC';
 
 const store = require('../store');
+// lib/scheduledListAdvance.js's advanceToFreshList now also fires lib/
+// weather.js's forceWeatherUpdate() inline - stubbed to a quick "no data"
+// response so the tests below that actually advance a list (setting a
+// real !location) never make a real network call to Nominatim/
+// Open-Meteo. None of these tests care about the weather outcome itself.
+global.fetch = async () => ({ ok: true, json: async () => ({}) });
 const autoNewlist = require('../autoNewlist');
 const { AUTO_NEWLIST_DELAY_HOURS } = require('../lib/config');
 const { createFakeSock } = require('./helpers/mockBaileys');
@@ -120,6 +126,37 @@ test('starts next week\'s list once past the assumed end time, carrying forward 
   assert.ok(event.entries.some((e) => e.name === 'Alice'));
   assert.equal(sock.sentMessages.length, 1);
   assert.equal(sock.sentMessages[0].jid, groupId);
+});
+
+// Real bug report: an auto-started list (via !autonewlist) never got its
+// weather refreshed immediately the way a typed/AI-mapped !newlist does
+// (see commands/admin.js's handleNewlist) - it just sat null until lib/
+// weather.js's next scheduled 4pm sweep happened to catch it. Fixed by
+// lib/scheduledListAdvance.js's advanceToFreshList also calling
+// forceWeatherUpdate() right after newList(), same as the typed command.
+test('starting a fresh list via auto-advance also force-refreshes its weather immediately', async () => {
+  const groupId = freshGroupId();
+  autoNewlist.setEnabled(groupId, true);
+  const location = 'Auto-Newlist Weather Test Venue';
+  setUpList(groupId, { hoursAgo: AUTO_NEWLIST_DELAY_HOURS + 1, location });
+
+  const defaultFetch = global.fetch; // this file's own module-level no-op stub, see above
+  global.fetch = async (url) => {
+    if (url.includes('nominatim')) {
+      return { ok: true, json: async () => [{ lat: '-37.95', lon: '145.15' }] };
+    }
+    const requestedDate = new URL(url).searchParams.get('start_date');
+    return { ok: true, json: async () => ({ daily: { time: [requestedDate], weathercode: [0], temperature_2m_max: [25], temperature_2m_min: [15] } }) };
+  };
+  const sock = createFakeSock({});
+  try {
+    await checkAutoNewlist(sock);
+  } finally {
+    global.fetch = defaultFetch;
+  }
+
+  const event = store.getCurrentEvent(groupId);
+  assert.deepEqual(event.weather, { date: event.date, location, icon: '☀️', tempMinC: 15, tempMaxC: 25 });
 });
 
 test('a second check right after does not double-fire', async () => {
