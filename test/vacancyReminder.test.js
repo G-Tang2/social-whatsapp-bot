@@ -132,6 +132,22 @@ test('sends the group-wide warning once vacancies>=MIN and the 2-days-before-at-
   assert.equal(store.getCurrentEvent(groupId).notifiedVacancy50h, true);
 });
 
+// Real bug report: cancelSocial() wipes entries/waitlist down to empty,
+// which on its own makes vacancies look huge (limit - 0) - a cancelled
+// social was still triggering the "sign up soon or we'll cancel the
+// courts" @all broadcast, for courts that are ALREADY cancelled.
+test('does nothing once the social has been cancelled, even with everything else eligible', async () => {
+  const groupId = freshGroupId();
+  const sock = createFakeSock({ participantIds: ['a@s.whatsapp.net', 'b@s.whatsapp.net'] });
+  setUpList(groupId, { hoursFromNow: 10, limit: 10, entryCount: 0 });
+  store.cancelSocial(groupId);
+
+  await checkVacancyReminders(sock);
+
+  assert.equal(sock.sentMessages.length, 0);
+  assert.equal(store.getCurrentEvent(groupId).notifiedVacancy50h, false);
+});
+
 // Real bug: notifiedVacancy50h used to be marked true unconditionally,
 // even when the send itself threw and was caught - permanently losing
 // the warning for the rest of the cycle instead of retrying on the next
