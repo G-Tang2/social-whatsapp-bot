@@ -895,6 +895,29 @@ test('adminCheck: isGroupAdmin fails closed (returns false) if groupMetadata thr
   assert.equal(await adminCheck.isGroupAdmin(sock, groupId, 'anyone@s.whatsapp.net'), false);
 });
 
+// Real request: the bot owner wants full access to every admin-gated
+// command in every group, even one where they aren't a real WhatsApp
+// admin - see lib/config.js's BOT_OWNER_JIDS doc comment. Overrides the
+// owner set directly (setBotOwnerJidsForTests) rather than re-requiring
+// the module with a different env var, and restores it afterward so this
+// doesn't leak into any other test in this file.
+test('adminCheck: isGroupAdmin grants an unconditional pass to a configured bot owner, matched on the bare number alone, with no groupMetadata call at all', async () => {
+  const groupId = 'admincheck-test-owner@g.us';
+  adminCheck.setBotOwnerJidsForTests(['61412345678']);
+  try {
+    const sock = { groupMetadata: async () => { throw new Error('should never be called for the bot owner'); } };
+    // Matches regardless of domain or device suffix - only the bare
+    // number has to agree (see ownerNumber()'s own doc comment).
+    assert.equal(await adminCheck.isGroupAdmin(sock, groupId, '61412345678@lid'), true);
+    assert.equal(await adminCheck.isGroupAdmin(sock, groupId, '61412345678:29@s.whatsapp.net'), true);
+    // A DIFFERENT number falls through to the real (here, throwing) check -
+    // the bypass is scoped to the configured owner(s), not everyone.
+    assert.equal(await adminCheck.isGroupAdmin(sock, groupId, '61499999999@lid'), false);
+  } finally {
+    adminCheck.setBotOwnerJidsForTests([]);
+  }
+});
+
 // Real request: a bare @-mention with no name typed (e.g. "!in @Grace")
 // needs SOMETHING to call them on the list - getParticipantName resolves
 // their own WhatsApp "notify" name (Baileys' Contact type: the name they
