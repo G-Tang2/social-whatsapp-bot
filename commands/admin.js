@@ -86,6 +86,7 @@ const {
   formatPromotedMessage,
   formatTournamentPromotedMessage,
   formatCancelledSocialMessage,
+  formatResumeDateSentence,
   formatTournamentRoster,
   buildQuotePreviewMsg,
 } = require('../lib/helpers');
@@ -190,19 +191,18 @@ async function handleCancelSocial(ctx) {
   const weeks = weeksMatch ? Math.min(MAX_CANCEL_SOCIAL_WEEKS, Math.max(1, parseInt(weeksMatch[1], 10))) : 1;
   const originalDate = event.date;
   const { entries, waitlist } = cancelSocial(groupId, weeks);
-  const cancelMsg = formatCancelledSocialMessage([...entries, ...waitlist]);
+  // Real request: the resume date belongs IN the cancellation message
+  // itself - not a separate follow-up reply - for a plain 1-week
+  // cancellation AND a long-term (multi-week) one alike. See
+  // formatCancelledSocialMessage/formatResumeDateSentence (lib/helpers.js).
+  const resumeDate = originalDate ? addWeeks(originalDate, weeks) : null;
+  const cancelMsg = formatCancelledSocialMessage([...entries, ...waitlist], weeks, resumeDate);
   if (cancelMsg) {
     await sock.sendMessage(groupId, { text: cancelMsg.text, mentions: cancelMsg.mentions }, { quoted: buildQuotePreviewMsg(msg) });
   } else {
-    await reply("This social's been cancelled - nobody was even signed up yet.");
-  }
-  const resumeDate = originalDate ? addWeeks(originalDate, weeks) : null;
-  if (weeks > 1) {
-    await reply(
-      `That's the next ${weeks} weeks called off${resumeDate ? ` - I'll automatically start a fresh list for ${formatDisplayDate(resumeDate)} once the last of those has passed` : ''}.`
-    );
-  } else if (resumeDate) {
-    await reply(`I'll automatically start a fresh list for ${formatDisplayDate(resumeDate)} once this one's passed - no need to ${COMMAND_PREFIX}newlist it yourself.`);
+    const resumeSentence = formatResumeDateSentence(weeks, resumeDate);
+    const weeksNote = weeks > 1 ? ` for the next ${weeks} weeks` : '';
+    await reply(`This social's been cancelled${weeksNote} - nobody was even signed up yet.${resumeSentence ? `\n${resumeSentence}` : ''}`);
   }
   await postList();
 }

@@ -34,6 +34,7 @@ const {
   formatPromotedMessage,
   formatTournamentPromotedMessage,
   formatCancelledSocialMessage,
+  formatResumeDateSentence,
   formatList,
   resolveDuePaymentNumber,
   resolveAttendanceOrWaitlistNumber,
@@ -788,6 +789,32 @@ test('formatCancelledSocialMessage falls back to a plain untagged name for an en
   assert.match(result.text, /(?<!@)\bIvy\b/);
   assert.doesNotMatch(result.text, /@.*Ivy/);
   assert.deepEqual(result.mentions, ['sam@s.whatsapp.net']);
+});
+
+// Real request: the automatic resume date belongs directly in the
+// cancellation message itself, for a plain 1-week cancellation AND a
+// long-term (multi-week) one alike.
+test('formatCancelledSocialMessage includes the resume date directly in its text when given weeks/resumeDate', () => {
+  const entries = [{ name: 'Henry', addedBy: 'sam@s.whatsapp.net' }];
+
+  const oneWeek = formatCancelledSocialMessage(entries, 1, '2026-08-27');
+  assert.match(oneWeek.text, /This week's social has been cancelled/i);
+  assert.match(oneWeek.text, /automatically start a fresh list for 27th Aug/i);
+
+  const threeWeeks = formatCancelledSocialMessage(entries, 3, '2026-09-10');
+  assert.match(threeWeeks.text, /next 3 weeks have been cancelled/i);
+  assert.match(threeWeeks.text, /automatically start a fresh list for 10th Sep/i);
+
+  // No resumeDate at all (the list had no !date set when cancelled) -
+  // just the header, no dangling "automatically start..." sentence.
+  const noResumeDate = formatCancelledSocialMessage(entries, 1, null);
+  assert.doesNotMatch(noResumeDate.text, /automatically start/i);
+});
+
+test('formatResumeDateSentence: phrased for a single week vs. a longer cancellation, empty string with no resumeDate at all', () => {
+  assert.match(formatResumeDateSentence(1, '2026-08-27'), /once this one's passed/i);
+  assert.match(formatResumeDateSentence(3, '2026-09-10'), /once the last of those has passed/i);
+  assert.equal(formatResumeDateSentence(1, null), '');
 });
 
 test('formatList: shows a cancelled banner above everything else once cancelSocial() is run, gone again after a fresh !newlist', () => {

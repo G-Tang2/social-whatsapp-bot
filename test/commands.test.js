@@ -1370,9 +1370,13 @@ test('handleCancelSocial: rejects non-admins, wipes the list for admins, keeps d
   assert.equal(event.duePayments.length, 1); // preserved - cancelling doesn't touch payments
 });
 
-test('handleCancelSocial: announces the cancellation, @-mentioning everyone who was on the attendance list or waitlist', async () => {
+// Real request: the automatic resume date belongs IN the cancellation
+// announcement itself (not a separate follow-up reply), so it's visible
+// to everyone tagged, not just the admin who ran the command.
+test('handleCancelSocial: announces the cancellation, @-mentioning everyone who was on the attendance list or waitlist, and includes the automatic resume date in that SAME message', async () => {
   const groupId = freshGroupId();
   const sock = createFakeSock({ admins: ['admin@s.whatsapp.net'] });
+  store.setDate(groupId, '2026-08-20');
   store.addEntry(groupId, 'Henry', 'sam@s.whatsapp.net', false);
   store.setLimit(groupId, 1);
   store.addEntry(groupId, 'Iris', 'ivy@s.whatsapp.net', false); // waitlisted
@@ -1385,6 +1389,26 @@ test('handleCancelSocial: announces the cancellation, @-mentioning everyone who 
   assert.deepEqual(announcement.content.mentions.sort(), ['ivy@s.whatsapp.net', 'sam@s.whatsapp.net'].sort());
   assert.match(announcement.content.text, /Henry/);
   assert.match(announcement.content.text, /Iris/);
+  assert.match(announcement.content.text, /automatically start a fresh list for 27th Aug/i);
+});
+
+// Same real request as above, but for a long-term (multi-week)
+// cancellation with actual entries to tag - confirms the multi-week
+// wording AND the resume date both land in the one tagged announcement,
+// not just a bare 1-week cancellation.
+test('handleCancelSocial: a multi-week cancellation with entries still includes the resume date in the tagged announcement itself', async () => {
+  const groupId = freshGroupId();
+  const sock = createFakeSock({ admins: ['admin@s.whatsapp.net'] });
+  store.setDate(groupId, '2026-08-20');
+  store.addEntry(groupId, 'Henry', 'sam@s.whatsapp.net', false);
+
+  const { ctx } = makeCtx({ sock, groupId, senderId: 'admin@s.whatsapp.net', argText: '2' });
+  await adminCommands.handleCancelSocial(ctx);
+
+  const announcement = sock.sentMessages.find((m) => /cancelled/i.test(m.content.text || ''));
+  assert.ok(announcement, 'expected a cancellation announcement to have been sent');
+  assert.match(announcement.content.text, /next 2 weeks/i);
+  assert.match(announcement.content.text, /automatically start a fresh list for 3rd Sep/i);
 });
 
 test('handleCancelSocial: a plain text reply (no mentions) when nobody was on the list at all', async () => {
